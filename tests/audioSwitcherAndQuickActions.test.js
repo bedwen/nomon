@@ -691,6 +691,57 @@ describe('4. Per-Application Audio Mixer - appMixerLogic.js', () => {
         assertEqual(buildAppStreamStructureKey(listWithNewLevels), keyBefore,
             'Structure key must stay stable when only volume/mute states change');
     });
+
+    test('buildAppStreamList() disambiguates duplicate stream names and keeps single-stream labels clean', () => {
+        // Single stream keeps clean normalized name without appending description
+        const single = buildAppStreamList([
+            {id: 1, name: 'Media Player', description: 'Ambient Track', level: 0.5, muted: false},
+        ]);
+        assertEqual(single.length, 1);
+        assertEqual(single[0].displayName, 'Media Player');
+
+        // Duplicate streams with distinct meaningful descriptions append descriptions
+        const distinctDescs = buildAppStreamList([
+            {id: 10, name: 'Web Browser', description: 'Team Meeting', level: 0.8, muted: false},
+            {id: 11, name: 'Web Browser', description: 'Podcast Episode', level: 0.3, muted: false},
+            {id: 12, name: 'Music Player', description: 'Playlist', level: 0.6, muted: false},
+        ]);
+        assertEqual(distinctDescs.length, 3);
+        const browserA = distinctDescs.find(s => s.id === 10);
+        const browserB = distinctDescs.find(s => s.id === 11);
+        const singleMusic = distinctDescs.find(s => s.id === 12);
+        assertEqual(browserA.displayName, 'Web Browser — Team Meeting');
+        assertEqual(browserB.displayName, 'Web Browser — Podcast Episode');
+        assertEqual(singleMusic.displayName, 'Music Player');
+
+        // Duplicate streams with missing, generic, or identical descriptions receive deterministic indices
+        const missingDescs = buildAppStreamList([
+            {id: 21, name: 'Web Browser', description: '', level: 0.5, muted: false},
+            {id: 20, name: 'Web Browser', description: 'Audio Stream', level: 0.5, muted: false},
+        ]);
+        assertDeepEqual(missingDescs.map(s => s.id), [20, 21]);
+        assertEqual(missingDescs[0].displayName, 'Web Browser (1)');
+        assertEqual(missingDescs[1].displayName, 'Web Browser (2)');
+
+        const identicalDescs = buildAppStreamList([
+            {id: 30, name: 'Web Browser', description: 'Video Tab', level: 0.4, muted: false},
+            {id: 31, name: 'Web Browser', description: 'Video Tab', level: 0.7, muted: false},
+        ]);
+        assertEqual(identicalDescs[0].displayName, 'Web Browser — Video Tab (1)');
+        assertEqual(identicalDescs[1].displayName, 'Web Browser — Video Tab (2)');
+
+        // Structure key includes disambiguated label so description changes trigger row rebuilds
+        const keyBefore = buildAppStreamStructureKey(distinctDescs);
+        const renamedDescs = buildAppStreamList([
+            {id: 10, name: 'Web Browser', description: 'Design Review', level: 0.8, muted: false},
+            {id: 11, name: 'Web Browser', description: 'Podcast Episode', level: 0.3, muted: false},
+            {id: 12, name: 'Music Player', description: 'Playlist', level: 0.6, muted: false},
+        ]);
+        assert(
+            buildAppStreamStructureKey(renamedDescs) !== keyBefore,
+            'Structure key must change when disambiguated displayName changes'
+        );
+    });
 });
 
 describe('5. Per-Application Audio Mixer - VolumeAppMixerTracker', () => {
@@ -836,6 +887,20 @@ describe('6. Per-Application Audio Mixer - Integration & UI Contracts', () => {
         assert(quickCtrlSrc.includes('collapseAppMixerDrawer('), 'QuickControlsSectionView must expose collapseAppMixerDrawer()');
         assert(quickCtrlSrc.includes('this._appMixerDrawerExpanded && this._appMixerDrawer.visible'),
             'QuickControlsSectionView.getPreferredHeight() must account for _appMixerDrawer');
+        assert(
+            quickCtrlSrc.includes('this._appMixerScroll = new St.ScrollView(') &&
+            quickCtrlSrc.includes('this._appMixerScroll.set_child(this._appMixerListBox)') &&
+            quickCtrlSrc.includes('MAX_VISIBLE_APP_MIXER_ROWS = 5') &&
+            quickCtrlSrc.includes('Math.min(MAX_VISIBLE_APP_MIXER_ROWS, this._appStreams.length)'),
+            'QuickControlsSectionView must wrap app mixer rows in a bounded 5-row vertical St.ScrollView using set_child()'
+        );
+        assert(
+            quickCtrlSrc.includes('stream.displayName || stream.name') &&
+            quickCtrlSrc.includes('nomon-island-app-mixer-pct') &&
+            quickCtrlSrc.includes('nomon-island-app-mixer-pct-muted') &&
+            quickCtrlSrc.includes('isActorAlive(pctLabel)'),
+            'QuickControlsSectionView must render disambiguated labels and update percentage labels in place'
+        );
 
         // Schema, extension.js, and Manager toggle
         assert(schemaSrc.includes('name="show-app-volume-mixer"'), 'gschema.xml must define show-app-volume-mixer');
@@ -849,12 +914,19 @@ describe('6. Per-Application Audio Mixer - Integration & UI Contracts', () => {
         for (const selector of [
             '.nomon-island-app-mixer-toggle-btn',
             '.nomon-island-app-mixer-drawer',
+            '.nomon-island-app-mixer-scroll',
+            '.nomon-island-app-mixer-list',
             '.nomon-island-app-mixer-row',
+            '.nomon-island-app-mixer-pct',
+            '.nomon-island-app-mixer-pct-muted',
             '.nomon-island-app-mixer-mute-btn',
             '.nomon-island-slider.nomon-island-app-mixer-slider',
             '.nomon-island-theme-light .nomon-island-app-mixer-row',
+            '.nomon-island-theme-light .nomon-island-app-mixer-pct',
             '.nomon-island-theme-high-contrast .nomon-island-app-mixer-row',
+            '.nomon-island-theme-high-contrast .nomon-island-app-mixer-pct',
             '.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-app-mixer-row',
+            '.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-app-mixer-pct',
         ]) {
             assert(cssSrc.includes(selector), `stylesheet.css must define ${selector}`);
         }

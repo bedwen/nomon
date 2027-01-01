@@ -2443,6 +2443,78 @@ describe('12. Inline Notification Group Expansion, Safe Dismiss & Unified Topbar
     });
 });
 
+describe('13. Compact Media Accent Style Cache & Shelf Preview Reduced Motion', () => {
+    test('CompactView._syncMediaAccentStyles() caches 4-field composite key to skip redundant set_style() calls', async () => {
+        const compactSrc = await readTextFile('extensions/island/ui/compactView.js');
+
+        assert(
+            compactSrc.includes('this._mediaAccentStyleKey = null;'),
+            'CompactView constructor must initialize _mediaAccentStyleKey to null'
+        );
+
+        const syncMatch = compactSrc.match(/_syncMediaAccentStyles\(\)\s*\{[\s\S]*?\n    \}/);
+        assert(syncMatch !== null, 'CompactView must define _syncMediaAccentStyles()');
+        const syncBody = syncMatch[0];
+
+        assert(
+            syncBody.includes('this._mediaAccentColor') &&
+            syncBody.includes('this._isDarkTheme') &&
+            syncBody.includes('paused') &&
+            syncBody.includes('this._volumeMuted') &&
+            syncBody.includes('if (styleKey === this._mediaAccentStyleKey)') &&
+            syncBody.includes('this._mediaAccentStyleKey = styleKey;'),
+            '_syncMediaAccentStyles() must check and update composite cache key before buildMediaAccentStyles()'
+        );
+        assert(
+            syncBody.indexOf('if (styleKey === this._mediaAccentStyleKey)') <
+            syncBody.indexOf('buildMediaAccentStyles('),
+            'Cache hit early return must occur before buildMediaAccentStyles() and set_style() calls'
+        );
+    });
+
+    test('ShelfSectionView quick preview honors getDuration / St.Settings reduced motion without skipping thumbnail loading', async () => {
+        const [shelfSrc, extSrc] = await Promise.all([
+            readTextFile('extensions/island/ui/shelfSectionView.js'),
+            readTextFile('extensions/island/extension.js'),
+        ]);
+
+        assert(
+            shelfSrc.includes('getDuration = null') &&
+            shelfSrc.includes("this._getDuration = typeof getDuration === 'function' ? getDuration : null;"),
+            'ShelfSectionView constructor must accept optional getDuration callback'
+        );
+        assert(
+            shelfSrc.includes('_resolveDuration(baseMs)') &&
+            shelfSrc.includes('St.Settings?.get?.()') &&
+            shelfSrc.includes('enable_animations'),
+            'ShelfSectionView must implement _resolveDuration(baseMs) with St.Settings fallback'
+        );
+
+        const showMatch = shelfSrc.match(/_showQuickPreviewForSlot\(slot\)\s*\{[\s\S]*?\n    \}/);
+        assert(showMatch !== null, 'ShelfSectionView must define _showQuickPreviewForSlot()');
+        const showBody = showMatch[0];
+
+        assert(
+            showBody.includes('const duration = this._resolveDuration(PREVIEW_FADE_MS);') &&
+            showBody.includes('if (duration <= 0)') &&
+            showBody.includes('popover.opacity = 255;') &&
+            showBody.includes('popover.visible = true;'),
+            '_showQuickPreviewForSlot() must show popover immediately without .ease() when duration <= 0'
+        );
+        assert(
+            showBody.indexOf('if (duration <= 0)') < showBody.indexOf('this._thumbnailService.loadThumbnail('),
+            'Zero-duration preview path must continue into async thumbnail loading without returning early'
+        );
+
+        const shelfFactoryMatch = extSrc.match(/createShelfView:\s*\(scope,\s*\{getService\}\)\s*=>\s*new ShelfSectionView\(scope,\s*\{[\s\S]*?\}\),/);
+        assert(shelfFactoryMatch !== null, 'extension.js must construct ShelfSectionView in createShelfView');
+        assert(
+            shelfFactoryMatch[0].includes('getDuration: baseMs => animator.duration(baseMs)'),
+            'extension.js must wire animator.duration into ShelfSectionView getDuration'
+        );
+    });
+});
+
 // Allow running this file standalone via `gjs -m tests/islandPolish.test.js`
 if (System.programInvocationName?.endsWith('islandPolish.test.js')) {
     const loop = new GLib.MainLoop(null, false);

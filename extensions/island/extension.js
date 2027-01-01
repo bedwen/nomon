@@ -243,10 +243,19 @@ export default class DynamicIslandExtension extends Extension {
             createShelfView: (scope, {getService}) => new ShelfSectionView(scope, {
                 tooltip,
                 thumbnailService: shelfThumbnailService,
+                getDuration: baseMs => animator.duration(baseMs),
                 onActivateItem: (id, item) => {
-                    if (item && (item.kind === 'file' || item.type === 'file') && !item.missing)
+                    const itemKind = item?.kind ?? item?.type;
+                    const isFile = itemKind === 'file';
+                    if (isFile && !item.missing)
                         shell?.setExpanded(false);
-                    getService()?.activateItem(id);
+                    const svc = getService();
+                    if (!svc?.activateItem)
+                        return;
+                    Promise.resolve(svc.activateItem(id)).then(ok => {
+                        if (ok && !isFile && !item?.missing)
+                            companions?.getView('shelf')?.showCopiedFeedback?.(id);
+                    }).catch(() => {});
                 },
                 onRemoveItem: id => getService()?.removeItem(id),
                 onTogglePin: id => getService()?.togglePin(id),

@@ -118,15 +118,15 @@ export function buildShelfSettingsPage({extension, settings, tracker, callbacks 
     capacityGroup.add(overflowRow);
     page.add(capacityGroup);
 
-    // 2. Drag-Out & Offline Storage
+    // 2. Slot Behavior & Offline Storage
     const behaviorGroup = new Adw.PreferencesGroup({
-        title: 'Drag-Out &amp; Offline Storage',
-        description: 'All staged items stay strictly offline with owner-only local permissions.',
+        title: 'Slot Behavior &amp; Offline Storage',
+        description: 'Click text or image slots to copy them to the clipboard. All staged items stay strictly offline with owner-only local permissions.',
     });
 
     const removeOnDragOutRow = new Adw.SwitchRow({
-        title: 'Remove Item on Drag-Out',
-        subtitle: 'Clear unpinned slots after dragging out to another app. Holding Shift always copies.',
+        title: 'Clear Unpinned Slot on Shell Drop',
+        subtitle: 'Remove unpinned items after dropping onto a GNOME Shell target. Hold Shift to keep them; clicking always copies without removing.',
         use_markup: false,
     });
     bindSwitchRow(tracker, removeOnDragOutRow, settings, 'remove-on-drag-out');

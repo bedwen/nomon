@@ -48,6 +48,7 @@ import {getScaleFactor, isActorAlive, measurePreferredHeight} from './viewUtils.
 const SHELF_SECTION_FALLBACK_HEIGHT = 104;
 const SHELF_STATUS_FALLBACK_HEIGHT = 24;
 const SHELF_STATUS_TIMEOUT_MS = 4000;
+const SHELF_COPIED_FEEDBACK_MS = 1200;
 const PREVIEW_FADE_MS = 110;
 
 function iconNameForItem(item) {
@@ -74,10 +75,12 @@ export class ShelfSectionView {
         onDragOutStarted = null,
         onDragOutEnded = null,
         onStatusVisibilityChanged = null,
+        getDuration = null,
     } = {}) {
         this._tracker = tracker;
         this._tooltip = tooltip;
         this._thumbnailService = thumbnailService;
+        this._getDuration = typeof getDuration === 'function' ? getDuration : null;
         this._onActivateItem = onActivateItem;
         this._onRemoveItem = onRemoveItem;
         this._onTogglePin = onTogglePin;
@@ -452,6 +455,7 @@ export class ShelfSectionView {
             this.hideQuickPreview();
             this.clearStatus({notify: false});
             for (const slot of this._slotPool) {
+                this._clearSlotCopiedFeedback(slot);
                 if (slot.thumbScope !== null) {
                     const inFlightItem = slot.item;
                     this._cancelSlotThumbnail(slot);
@@ -535,8 +539,65 @@ export class ShelfSectionView {
         }
     }
 
+    _clearSlotCopiedFeedback(slot) {
+        if (!slot)
+            return;
+        if (slot.copiedTimerId) {
+            this._tracker.removeSource(slot.copiedTimerId);
+            slot.copiedTimerId = 0;
+        }
+        if (isActorAlive(slot.slotBox))
+            slot.slotBox.remove_style_class_name('nomon-island-shelf-slot-copied');
+        if (isActorAlive(slot.copiedBadge)) {
+            slot.copiedBadge.remove_all_transitions();
+            slot.copiedBadge.visible = false;
+            slot.copiedBadge.opacity = 0;
+        }
+    }
+
+    showCopiedFeedback(itemId, {durationMs = SHELF_COPIED_FEEDBACK_MS} = {}) {
+        if (!this._isAlive() || !this._expandedVisible || typeof itemId !== 'string' || !itemId)
+            return false;
+
+        const slot = this._slotPool.find(
+            entry => entry.item?.id === itemId && !entry.item.missing && isActorAlive(entry.slotBox) && entry.slotBox.visible
+        );
+        if (!slot || !isActorAlive(slot.copiedBadge))
+            return false;
+
+        this._clearSlotCopiedFeedback(slot);
+
+        slot.slotBox.add_style_class_name('nomon-island-shelf-slot-copied');
+        slot.copiedBadge.text = 'Copied';
+        slot.copiedBadge.remove_all_transitions();
+        const fadeDuration = this._resolveDuration(PREVIEW_FADE_MS);
+        if (fadeDuration <= 0) {
+            slot.copiedBadge.opacity = 255;
+            slot.copiedBadge.visible = true;
+        } else {
+            slot.copiedBadge.opacity = 0;
+            slot.copiedBadge.visible = true;
+            slot.copiedBadge.ease({
+                opacity: 255,
+                duration: fadeDuration,
+                mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+            });
+        }
+
+        const timeoutMs = Number.isFinite(durationMs) && durationMs > 0
+            ? Math.round(durationMs)
+            : SHELF_COPIED_FEEDBACK_MS;
+        slot.copiedTimerId = this._tracker.timeout(timeoutMs, () => {
+            slot.copiedTimerId = 0;
+            this._clearSlotCopiedFeedback(slot);
+            return false;
+        });
+        return true;
+    }
+
     _disposeSlotPool() {
         for (const slot of this._slotPool) {
+            this._clearSlotCopiedFeedback(slot);
             this._cancelSlotThumbnail(slot);
             slot.pendingThumbItem = null;
             slot.item = null;
@@ -554,6 +615,7 @@ export class ShelfSectionView {
     _hideAllSlots() {
         this.hideQuickPreview();
         for (const slot of this._slotPool) {
+            this._clearSlotCopiedFeedback(slot);
             this._cancelSlotThumbnail(slot);
             slot.pendingThumbItem = null;
             if (isActorAlive(slot.slotBox))
@@ -592,6 +654,8 @@ export class ShelfSectionView {
             textPreview: null,
             icon: null,
             label: null,
+            copiedBadge: null,
+            copiedTimerId: 0,
             delegate: null,
             thumbScope: null,
             thumbRequestToken: 0,
@@ -727,7 +791,25 @@ export class ShelfSectionView {
         });
         label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         mainInner.add_child(label);
-        activateBtn.set_child(mainInner);
+
+        const mainStack = new St.Widget({
+            layout_manager: new Clutter.BinLayout(),
+            x_expand: true,
+            y_expand: true,
+        });
+        mainStack.add_child(mainInner);
+
+        const copiedBadge = new St.Label({
+            style_class: 'nomon-island-shelf-slot-copied-badge',
+            text: 'Copied',
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+            opacity: 0,
+            reactive: false,
+        });
+        mainStack.add_child(copiedBadge);
+        activateBtn.set_child(mainStack);
 
         this._slotsScope.connect(activateBtn, 'clicked', () => {
             this.hideQuickPreview();
@@ -851,6 +933,7 @@ export class ShelfSectionView {
         slot.textPreview = textPreview;
         slot.icon = icon;
         slot.label = label;
+        slot.copiedBadge = copiedBadge;
         slot.delegate = slotDelegate;
         return slot;
     }
@@ -876,6 +959,7 @@ export class ShelfSectionView {
             if (i >= count) {
                 if (this._previewPendingSlot === slot || this._previewActiveSlot === slot)
                     this.hideQuickPreview();
+                this._clearSlotCopiedFeedback(slot);
                 this._cancelSlotThumbnail(slot);
                 slot.pendingThumbItem = null;
                 if (isActorAlive(slot.slotBox))
@@ -908,6 +992,7 @@ export class ShelfSectionView {
         if (this._previewPendingSlot === slot || this._previewActiveSlot === slot)
             this.hideQuickPreview();
 
+        this._clearSlotCopiedFeedback(slot);
         this._cancelSlotThumbnail(slot);
         slot.item = item;
         slot.signature = signature;
@@ -1217,6 +1302,19 @@ export class ShelfSectionView {
         this._previewPopover.set_position(x, y);
     }
 
+    _resolveDuration(baseMs) {
+        if (typeof this._getDuration === 'function')
+            return Math.max(0, Math.round(Number(this._getDuration(baseMs)) || 0));
+        try {
+            const settings = St.Settings?.get?.();
+            if (settings && typeof settings.enable_animations === 'boolean' && !settings.enable_animations)
+                return 0;
+        } catch {
+            // Default to animations enabled when St.Settings is unavailable
+        }
+        return baseMs;
+    }
+
     _showQuickPreviewForSlot(slot) {
         if (this._destroyed || !this._expandedVisible || !slot?.item || slot.isDragging)
             return;
@@ -1256,15 +1354,21 @@ export class ShelfSectionView {
         this._previewFooter.visible = Boolean(formatted.footer);
 
         this._positionPreviewPopover(slot.slotBox);
-        popover.opacity = 0;
-        popover.visible = true;
         this._previewActiveSlot = slot;
 
-        popover.ease({
-            opacity: 255,
-            duration: PREVIEW_FADE_MS,
-            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-        });
+        const duration = this._resolveDuration(PREVIEW_FADE_MS);
+        if (duration <= 0) {
+            popover.opacity = 255;
+            popover.visible = true;
+        } else {
+            popover.opacity = 0;
+            popover.visible = true;
+            popover.ease({
+                opacity: 255,
+                duration,
+                mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+            });
+        }
 
         if ((classification.kind === SHELF_PREVIEW_KINDS.IMAGE_CACHE ||
             classification.kind === SHELF_PREVIEW_KINDS.IMAGE_FILE) &&

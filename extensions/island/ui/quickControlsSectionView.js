@@ -53,6 +53,7 @@ const FALLBACK_BRIGHTNESS_ROW_HEIGHT = 36;
 const FALLBACK_DRAWER_HEADER_GAP = 10;
 const FALLBACK_DRAWER_ITEM_HEIGHT = 32;
 const FALLBACK_APP_MIXER_ITEM_HEIGHT = 46;
+const MAX_VISIBLE_APP_MIXER_ROWS = 5;
 const DEFAULT_BRIGHTNESS_ICON = 'display-brightness-symbolic';
 const NIGHT_LIGHT_ICON = 'night-light-symbolic';
 
@@ -375,6 +376,21 @@ export class QuickControlsSectionView {
             x_expand: true,
             visible: false,
         });
+        this._appMixerScroll = new St.ScrollView({
+            style_class: 'nomon-island-app-mixer-scroll',
+            x_expand: true,
+            hscrollbar_policy: St.PolicyType.NEVER,
+            vscrollbar_policy: St.PolicyType.AUTOMATIC,
+            overlay_scrollbars: true,
+            enable_mouse_scrolling: true,
+        });
+        this._appMixerListBox = new St.BoxLayout({
+            style_class: 'nomon-island-app-mixer-list',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+        });
+        this._appMixerScroll.set_child(this._appMixerListBox);
+        this._appMixerDrawer.add_child(this._appMixerScroll);
         this.actor.add_child(this._appMixerDrawer);
 
         // Brightness capsule slider + Night Light button on the right
@@ -1645,8 +1661,8 @@ export class QuickControlsSectionView {
         }
         this._appStreamRows.clear();
         this._syncingAppStreamIds.clear();
-        if (isActorAlive(this._appMixerDrawer))
-            this._appMixerDrawer.destroy_all_children();
+        if (isActorAlive(this._appMixerListBox))
+            this._appMixerListBox.destroy_all_children();
     }
 
     _syncAppMixerToggleAccessibleName() {
@@ -1721,7 +1737,7 @@ export class QuickControlsSectionView {
     }
 
     _rebuildAppMixerDrawer() {
-        if (this._destroyed || !isActorAlive(this._appMixerDrawer))
+        if (this._destroyed || !isActorAlive(this._appMixerDrawer) || !isActorAlive(this._appMixerListBox))
             return;
 
         this._disposeAppMixerDrawerItems();
@@ -1749,12 +1765,21 @@ export class QuickControlsSectionView {
 
             const nameLabel = new St.Label({
                 style_class: 'nomon-island-app-mixer-label',
-                text: stream.name,
+                text: stream.displayName || stream.name,
                 x_expand: true,
                 y_align: Clutter.ActorAlign.CENTER,
             });
             nameLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
             header.add_child(nameLabel);
+
+            const pctLabel = new St.Label({
+                style_class: stream.muted
+                    ? 'nomon-island-app-mixer-pct nomon-island-app-mixer-pct-muted'
+                    : 'nomon-island-app-mixer-pct',
+                text: `${stream.percentage}%`,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            header.add_child(pctLabel);
 
             const muteIcon = new St.Icon({
                 style_class: 'nomon-island-app-mixer-mute-icon',
@@ -1790,8 +1815,8 @@ export class QuickControlsSectionView {
             });
             row.add_child(slider);
 
-            this._appStreamRows.set(stream.id, {row, slider, muteBtn, muteIcon});
-            this._appMixerDrawer.add_child(row);
+            this._appStreamRows.set(stream.id, {row, slider, muteBtn, muteIcon, pctLabel});
+            this._appMixerListBox.add_child(row);
         }
     }
 
@@ -1803,7 +1828,7 @@ export class QuickControlsSectionView {
             const refs = this._appStreamRows.get(stream.id);
             if (!refs)
                 continue;
-            const {slider, muteBtn, muteIcon} = refs;
+            const {slider, muteBtn, muteIcon, pctLabel} = refs;
             if (isActorAlive(slider)) {
                 this._syncingAppStreamIds.add(stream.id);
                 try {
@@ -1812,6 +1837,15 @@ export class QuickControlsSectionView {
                     this._syncingAppStreamIds.delete(stream.id);
                 }
                 slider.accessible_name = stream.sliderAccessibleName;
+            }
+            if (isActorAlive(pctLabel)) {
+                const nextPctText = `${stream.percentage}%`;
+                if (pctLabel.text !== nextPctText)
+                    pctLabel.text = nextPctText;
+                if (stream.muted)
+                    pctLabel.add_style_class_name('nomon-island-app-mixer-pct-muted');
+                else
+                    pctLabel.remove_style_class_name('nomon-island-app-mixer-pct-muted');
             }
             if (isActorAlive(muteIcon))
                 muteIcon.icon_name = stream.volumeIconName || APP_MUTED_ICON;
@@ -2114,8 +2148,8 @@ export class QuickControlsSectionView {
             fallback += FALLBACK_DRAWER_HEADER_GAP +
                 this._inputs.length * FALLBACK_DRAWER_ITEM_HEIGHT;
         } else if (this._appMixerDrawerExpanded && this._appMixerDrawer.visible) {
-            fallback += FALLBACK_DRAWER_HEADER_GAP +
-                Math.max(1, this._appStreams.length) * FALLBACK_APP_MIXER_ITEM_HEIGHT;
+            const appMixerRows = Math.max(1, Math.min(MAX_VISIBLE_APP_MIXER_ROWS, this._appStreams.length));
+            fallback += FALLBACK_DRAWER_HEADER_GAP + appMixerRows * FALLBACK_APP_MIXER_ITEM_HEIGHT;
         } else if (this._bluetoothDrawerExpanded && this._bluetoothDrawer.visible) {
             const btRows = Math.max(1, this._btPairedDevices.length) + 1 + (this._btErrorMessage ? 1 : 0);
             fallback += FALLBACK_DRAWER_HEADER_GAP + btRows * FALLBACK_DRAWER_ITEM_HEIGHT;

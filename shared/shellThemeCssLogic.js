@@ -201,6 +201,7 @@ export const ISLAND_SEMANTIC_ROLES = Object.freeze({
         '.nomon-island-night-light-icon',
         '.nomon-island-player-switch-chevron',
         '.nomon-island-wifi-lock-icon',
+        '.nomon-island-app-mixer-pct',
         '.nomon-island-editor-picker-heading',
         '.nomon-island-editor-picker-add-icon',
     ]),
@@ -222,6 +223,7 @@ export const ISLAND_SEMANTIC_ROLES = Object.freeze({
         '.nomon-island-bluetooth-empty-label',
         '.nomon-island-bluetooth-pending-label',
         '.nomon-island-power-profile-pending-label',
+        '.nomon-island-app-mixer-pct-muted',
         '.nomon-island-editor-hint',
     ]),
     controlsNeutral: Object.freeze([
@@ -376,6 +378,8 @@ export const ISLAND_SEMANTIC_ROLES = Object.freeze({
         '.nomon-island-editor-chip-selected',
         '.nomon-island-activity-pill-done',
         '.nomon-island-shelf-status-success',
+        '.nomon-island-shelf-slot-copied',
+        '.nomon-island-shelf-slot-copied-badge',
     ]),
     accentSolidDots: Object.freeze([
         '.nomon-island-micro-status-notification',
