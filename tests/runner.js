@@ -11,6 +11,7 @@ import System from 'system';
 import {runSuites} from './harness.js';
 
 // Register all test suites
+import './harness.test.js';
 import './lifecycle.test.js';
 import './async.test.js';
 import './settings.test.js';

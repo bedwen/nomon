@@ -287,6 +287,80 @@ describe('GitHub Actions Workflow Hardening & Tag Regex', () => {
         for (const badTag of ['v1.0.0..1', 'v1.0.0-', 'v1.0.0-.1', 'v1.0.0-rc..1', 'v1.0.0-rc.', 'v1.0.0.1'])
             assertEqual(strictTagRegex.test(badTag), false, `Malformed tag must be rejected: ${badTag}`);
     });
+
+    test('ci.yml and release-zips.yml avoid gnome-shell, pin actions/cache, enforce strict checks + xvfb parity, and set unit test step timeouts', () => {
+        const ciWf = readRepoFile('.github', 'workflows', 'ci.yml');
+        const releaseWf = readRepoFile('.github', 'workflows', 'release-zips.yml');
+
+        const extractAptInstallLines = wfText => {
+            const joined = wfText.replace(/\\\r?\n[ \t]*/g, ' ');
+            return joined.split(/\r?\n/).filter(line => /\bapt-get\s+install\b/.test(line));
+        };
+
+        const ciAptLines = extractAptInstallLines(ciWf);
+        const releaseAptLines = extractAptInstallLines(releaseWf);
+        assert(ciAptLines.length > 0, 'Expected apt-get install command in ci.yml');
+        assert(releaseAptLines.length > 0, 'Expected apt-get install command in release-zips.yml');
+
+        // Neither workflow may install gnome-shell
+        assert(
+            !ciAptLines.some(line => /\bgnome-shell\b/.test(line)),
+            'ci.yml must not install gnome-shell'
+        );
+        assert(
+            !releaseAptLines.some(line => /\bgnome-shell\b/.test(line)),
+            'release-zips.yml must not install gnome-shell'
+        );
+
+        // Both workflows must install xvfb for headless GTK 4 / Libadwaita tests
+        assert(
+            ciAptLines.some(line => /\bxvfb\b/.test(line)),
+            'ci.yml must install xvfb'
+        );
+        assert(
+            releaseAptLines.some(line => /\bxvfb\b/.test(line)),
+            'release-zips.yml must install xvfb'
+        );
+        assert(
+            releaseAptLines.some(line => /DEBIAN_FRONTEND=noninteractive/.test(line)),
+            'release-zips.yml apt-get install must set DEBIAN_FRONTEND=noninteractive'
+        );
+
+        // release-zips.yml must pin actions/cache to a 40-char commit SHA
+        assert(
+            /uses:\s*actions\/cache@[0-9a-f]{40}\b/.test(releaseWf),
+            'release-zips.yml must pin actions/cache to a full 40-char commit SHA'
+        );
+
+        // release-zips.yml must install shellcheck, run ./scripts/check.sh --strict, guard xvfb-run, and not run non-strict make check
+        assert(
+            releaseAptLines.some(line => /\bshellcheck\b/.test(line)),
+            'release-zips.yml must install shellcheck'
+        );
+        assert(
+            releaseWf.includes('./scripts/check.sh --strict'),
+            'release-zips.yml must run ./scripts/check.sh --strict'
+        );
+        const nonCommentReleaseLines = releaseWf.split(/\r?\n/).filter(line => !/^\s*#/.test(line));
+        assert(
+            !nonCommentReleaseLines.some(line => /(?:^|[;&|]\s*|\s)make\s+check(?:\s|$)/.test(line)),
+            'release-zips.yml must not invoke non-strict make check'
+        );
+        assert(
+            releaseWf.includes('command -v xvfb-run >/dev/null'),
+            'release-zips.yml must guard make test with command -v xvfb-run >/dev/null'
+        );
+
+        // Both workflows must enforce timeout-minutes: 5 on the unit test step
+        assert(
+            /-\s+name:\s+Run unit tests\n\s+timeout-minutes:\s*5\b/.test(ciWf),
+            'ci.yml Run unit tests step must set timeout-minutes: 5'
+        );
+        assert(
+            /-\s+name:\s+Run static quality checks and unit tests\n\s+timeout-minutes:\s*5\b/.test(releaseWf),
+            'release-zips.yml Run static quality checks and unit tests step must set timeout-minutes: 5'
+        );
+    });
 });
 
 describe('Static Security Gates (check.sh Gate 3 & Gate 4)', () => {
@@ -997,5 +1071,116 @@ describe('tests/harness.js - assertDeepEqual Edge Cases', () => {
         const dvC = new DataView(new Uint8Array([10, 20, 31]).buffer);
         assertDeepEqual(dvA, dvB);
         assertThrows(() => assertDeepEqual(dvA, dvC));
+    });
+});
+
+describe('Pre-Commit Hook Staged Index Validation (.githooks/pre-commit)', () => {
+    async function initTempGitRepo() {
+        const tmpRepo = GLib.dir_make_tmp('nomon-precommit-test-XXXXXX');
+        const hookDest = GLib.build_filenamev([tmpRepo, '.githooks', 'pre-commit']);
+        writeFile(hookDest, readRepoFile('.githooks', 'pre-commit'), true);
+
+        const initRes = await execCommand(['git', 'init'], {cwd: tmpRepo});
+        assertEqual(initRes.ok, true, `git init failed: ${initRes.stderr}`);
+        await execCommand(['git', 'config', 'user.name', 'Test User'], {cwd: tmpRepo});
+        await execCommand(['git', 'config', 'user.email', 'test@example.invalid'], {cwd: tmpRepo});
+
+        return {tmpRepo, hookDest};
+    }
+
+    test('blocks staged syntax error and synthetic secret even when working tree is clean', async () => {
+        const {tmpRepo, hookDest} = await initTempGitRepo();
+        try {
+            const fakeToken = `${'ghp_'}${'a'.repeat(24)}`;
+            const brokenFile = GLib.build_filenamev([tmpRepo, 'shared', 'stagedBad.js']);
+            writeFile(brokenFile, `export const bad = (\n// ${fakeToken}\n`);
+
+            const addRes = await execCommand(['git', 'add', '--', 'shared/stagedBad.js'], {cwd: tmpRepo});
+            assertEqual(addRes.ok, true, `git add failed: ${addRes.stderr}`);
+
+            // Overwrite working tree with completely clean content (unstaged)
+            writeFile(brokenFile, 'export const clean = 1;\n');
+
+            const hookRes = await execCommand([hookDest], {cwd: tmpRepo});
+            assertEqual(hookRes.ok, false, 'pre-commit must fail when staged blob has syntax error and secret');
+            const combined = `${hookRes.stdout}\n${hookRes.stderr}`;
+            assert(
+                combined.includes('shared/stagedBad.js'),
+                `Expected repo-relative path in pre-commit output, got:\n${combined}`
+            );
+            assert(
+                combined.includes('OPSEC violation (GitHub token)'),
+                `Expected synthetic secret detection on staged blob, got:\n${combined}`
+            );
+        } finally {
+            removeDirRecursive(tmpRepo);
+        }
+    });
+
+    test('passes clean staged file even when working tree has unstaged syntax error and synthetic secret', async () => {
+        const {tmpRepo, hookDest} = await initTempGitRepo();
+        try {
+            const fakeToken = `${'ghp_'}${'b'.repeat(24)}`;
+            const cleanFile = GLib.build_filenamev([tmpRepo, 'shared', 'stagedClean.js']);
+            writeFile(cleanFile, 'export const ok = 42;\n');
+
+            const addRes = await execCommand(['git', 'add', '--', 'shared/stagedClean.js'], {cwd: tmpRepo});
+            assertEqual(addRes.ok, true, `git add failed: ${addRes.stderr}`);
+
+            // Corrupt working tree with unstaged syntax error and secret
+            writeFile(cleanFile, `export const broken = (\nconst leaked = '${fakeToken}';\n`);
+
+            const hookRes = await execCommand([hookDest], {cwd: tmpRepo});
+            assertEqual(
+                hookRes.ok,
+                true,
+                `pre-commit must pass when staged blob is clean despite dirty working tree:\n${hookRes.stdout}\n${hookRes.stderr}`
+            );
+        } finally {
+            removeDirRecursive(tmpRepo);
+        }
+    });
+
+    test('handles staged filenames with spaces and preserves excludedOpsec relative path matching', async () => {
+        const {tmpRepo, hookDest} = await initTempGitRepo();
+        try {
+            // 1. Spaced filename with clean staged shell script passes even if working tree is broken
+            const spacedRel = 'scripts/helper with spaces.sh';
+            const spacedPath = GLib.build_filenamev([tmpRepo, spacedRel]);
+            writeFile(spacedPath, '#!/usr/bin/env bash\nset -euo pipefail\necho "ok"\n', true);
+
+            // 2. excludedOpsec path containing a dynamically built internal session-id token
+            const sessionMarker = `${'jm99'}-${'abcdef12'}`;
+            const excludedRel = 'scripts/check-docs.mjs';
+            const excludedPath = GLib.build_filenamev([tmpRepo, excludedRel]);
+            writeFile(excludedPath, `export const note = '${sessionMarker}';\n`);
+
+            const addRes = await execCommand(['git', 'add', '--', spacedRel, excludedRel], {cwd: tmpRepo});
+            assertEqual(addRes.ok, true, `git add failed: ${addRes.stderr}`);
+
+            // Break spaced file in working tree only
+            writeFile(spacedPath, '#!/usr/bin/env bash\nif [[ 1 -eq 1 ]]; then\n', true);
+
+            const passRes = await execCommand([hookDest], {cwd: tmpRepo});
+            assertEqual(
+                passRes.ok,
+                true,
+                `Expected spaced clean staged script and excludedOpsec file to pass:\n${passRes.stdout}\n${passRes.stderr}`
+            );
+
+            // 3. Staging the broken spaced script must now be blocked and report its relative path
+            const addBrokenRes = await execCommand(['git', 'add', '--', spacedRel], {cwd: tmpRepo});
+            assertEqual(addBrokenRes.ok, true);
+
+            const failRes = await execCommand([hookDest], {cwd: tmpRepo});
+            assertEqual(failRes.ok, false, 'Expected broken staged spaced shell script to be rejected');
+            const combined = `${failRes.stdout}\n${failRes.stderr}`;
+            assert(
+                combined.includes(spacedRel),
+                `Expected spaced relative filename in pre-commit error output, got:\n${combined}`
+            );
+        } finally {
+            removeDirRecursive(tmpRepo);
+        }
     });
 });

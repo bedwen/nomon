@@ -102,15 +102,29 @@ jobs:
             echo "is_prerelease=$IS_PRERELEASE"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Install GJS, GLib, and extension packaging tooling
+      - name: Cache apt package archives
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: /tmp/apt-cache
+          key: ${{ runner.os }}-apt-release-v1-${{ hashFiles('.github/workflows/release-zips.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-apt-release-v1-
+
+      - name: Install GJS, GLib, ShellCheck, and extension packaging tooling
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gettext gjs gir1.2-glib-2.0 libglib2.0-bin jq make zip unzip gnome-shell
+          mkdir -p /tmp/apt-cache/partial
+          sudo apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive sudo apt-get install -y -qq --no-install-recommends \
+            -o Dir::Cache::archives=/tmp/apt-cache \
+            gettext gjs gir1.2-glib-2.0 gir1.2-adw-1 gir1.2-gnomedesktop-4.0 gir1.2-gtk-4.0 gir1.2-soup-3.0 libglib2.0-bin jq make zip unzip shellcheck xvfb
+          sudo chown -R "$(id -u):$(id -g)" /tmp/apt-cache
+          rm -rf /tmp/apt-cache/lock /tmp/apt-cache/partial
 
       - name: Run static quality checks and unit tests
+        timeout-minutes: 5
         run: |
-          make check
+          ./scripts/check.sh --strict
+          command -v xvfb-run >/dev/null
           make test
 
       - name: Package all extensions and verify checksums

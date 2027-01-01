@@ -39,7 +39,7 @@ jobs:
           sudo apt-get update -qq
           DEBIAN_FRONTEND=noninteractive sudo apt-get install -y -qq --no-install-recommends \
             -o Dir::Cache::archives=/tmp/apt-cache \
-            gettext gjs gir1.2-glib-2.0 libglib2.0-bin jq make zip unzip gnome-shell shellcheck xvfb
+            gettext gjs gir1.2-glib-2.0 gir1.2-adw-1 gir1.2-gnomedesktop-4.0 gir1.2-gtk-4.0 gir1.2-soup-3.0 libglib2.0-bin jq make zip unzip shellcheck xvfb
           sudo chown -R "$(id -u):$(id -g)" /tmp/apt-cache
           rm -rf /tmp/apt-cache/lock /tmp/apt-cache/partial
 
@@ -47,6 +47,7 @@ jobs:
         run: ./scripts/check.sh --strict
 
       - name: Run unit tests
+        timeout-minutes: 5
         run: make test
 
       - name: Build extensions and verify compiled schemas

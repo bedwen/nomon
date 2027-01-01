@@ -384,6 +384,104 @@ describe('Build & Selective Install CLI', () => {
             removeDirRecursive(tmpDist);
         }
     });
+
+    test('build.sh --pack and make pack create deterministic zips without gnome-extensions, preserving root layout and excluding test-visual-scenario.sh', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-pack-xdg-XXXXXX');
+        const tmpDistSingle = GLib.dir_make_tmp('nomon-pack-single-dist-XXXXXX');
+        const tmpDistAll = GLib.dir_make_tmp('nomon-pack-all-dist-XXXXXX');
+        const poisonBin = GLib.dir_make_tmp('nomon-pack-no-gnome-ext-XXXXXX');
+        try {
+            // Place a failing gnome-extensions stub ahead of PATH to prove packing never calls it
+            const fakeGnomeExt = GLib.build_filenamev([poisonBin, 'gnome-extensions']);
+            GLib.file_set_contents(fakeGnomeExt, '#!/usr/bin/env bash\necho "gnome-extensions must not be invoked" >&2\nexit 99\n');
+            Gio.File.new_for_path(fakeGnomeExt).set_attribute_uint32('unix::mode', 0o755, Gio.FileQueryInfoFlags.NONE, null);
+            const pathWithPoison = `${poisonBin}:${GLib.getenv('PATH') ?? '/usr/bin:/bin'}`;
+
+            // 1. build.sh --pack on a single extension with schemas and shared modules
+            const singleRes = await execCommand([
+                '/usr/bin/env',
+                `PATH=${pathWithPoison}`,
+                `XDG_DATA_HOME=${tmpDir}`,
+                `DIST_DIR=${tmpDistSingle}`,
+                BUILD_SH,
+                '--pack',
+                '--',
+                'island',
+            ]);
+            assertEqual(singleRes.ok, true, `build.sh --pack island failed: ${singleRes.stderr}`);
+
+            const islandZip = GLib.build_filenamev([tmpDistSingle, 'island@nomon.local.shell-extension.zip']);
+            assertEqual(Gio.File.new_for_path(islandZip).query_exists(null), true, 'Expected island zip archive to exist');
+
+            const islandListRes = await execCommand(['unzip', '-Z1', islandZip]);
+            assertEqual(islandListRes.ok, true, `unzip -Z1 failed: ${islandListRes.stderr}`);
+            const islandEntries = islandListRes.stdout.trim().split('\n').filter(Boolean);
+            assert(islandEntries.includes('metadata.json'), 'Archive root must contain metadata.json');
+            assert(islandEntries.includes('extension.js'), 'Archive root must contain extension.js');
+            assert(islandEntries.includes('schemas/gschemas.compiled'), 'Archive must include compiled GSettings schema');
+            assert(
+                islandEntries.some(entry => /^schemas\/.*\.gschema\.xml$/.test(entry)),
+                'Archive must include schemas/*.gschema.xml'
+            );
+            assert(
+                islandEntries.some(entry => entry.startsWith('lib/shared/')),
+                'Archive must include bundled lib/shared/* modules'
+            );
+            assert(
+                !islandEntries.includes('test-visual-scenario.sh'),
+                'Archive must exclude test-visual-scenario.sh'
+            );
+            assert(
+                !islandEntries.some(entry => entry.startsWith('island@nomon.local/')),
+                'Archive must not wrap files in a top-level UUID directory'
+            );
+
+            // Verify deterministic entry ordering (sorted in C locale)
+            const sortedIslandEntries = [...islandEntries].sort((a, b) => (a < b ? -1 : (a > b ? 1 : 0)));
+            assertDeepEqual(islandEntries, sortedIslandEntries, 'Archive entries must be deterministically sorted');
+
+            // 2. make pack across all extensions
+            const makePackRes = await execCommand([
+                '/usr/bin/env',
+                `PATH=${pathWithPoison}`,
+                `XDG_DATA_HOME=${tmpDir}`,
+                `DIST_DIR=${tmpDistAll}`,
+                'make',
+                '-C',
+                ROOT_DIR,
+                '--no-print-directory',
+                'pack',
+            ]);
+            assertEqual(makePackRes.ok, true, `make pack failed: ${makePackRes.stderr}`);
+
+            for (const uuid of ALL_UUIDS) {
+                const zipPath = GLib.build_filenamev([tmpDistAll, `${uuid}.shell-extension.zip`]);
+                assertEqual(Gio.File.new_for_path(zipPath).query_exists(null), true, `Expected ${zipPath} to exist`);
+                const listRes = await execCommand(['unzip', '-Z1', zipPath]);
+                assertEqual(listRes.ok, true, `unzip -Z1 failed for ${uuid}: ${listRes.stderr}`);
+                const entries = listRes.stdout.trim().split('\n').filter(Boolean);
+                assert(entries.includes('metadata.json'), `${uuid} archive must include metadata.json at root`);
+                assert(entries.includes('extension.js'), `${uuid} archive must include extension.js at root`);
+                assert(!entries.includes('test-visual-scenario.sh'), `${uuid} archive must exclude test-visual-scenario.sh`);
+                assert(!entries.some(e => e.startsWith(`${uuid}/`)), `${uuid} archive must not have a wrapper directory`);
+
+                const slug = uuid.replace(/@nomon\.local$/, '');
+                const schemaDir = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, 'extensions', slug, 'schemas']));
+                if (schemaDir.query_exists(null)) {
+                    assert(entries.includes('schemas/gschemas.compiled'), `${uuid} archive must include schemas/gschemas.compiled`);
+                    assert(
+                        entries.some(e => /^schemas\/.*\.gschema\.xml$/.test(e)),
+                        `${uuid} archive must include schemas/*.gschema.xml`
+                    );
+                }
+            }
+        } finally {
+            removeDirRecursive(tmpDir);
+            removeDirRecursive(tmpDistSingle);
+            removeDirRecursive(tmpDistAll);
+            removeDirRecursive(poisonBin);
+        }
+    });
 });
 
 describe('Release Extension Zips Workflow Security', () => {

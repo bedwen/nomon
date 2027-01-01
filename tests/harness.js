@@ -6,8 +6,55 @@
 
 import GLib from 'gi://GLib';
 
+export const DEFAULT_TEST_TIMEOUT_MS = 15000;
+
 const suites = [];
 let currentSuite = null;
+
+/**
+ * Parses and validates a per-test timeout duration in milliseconds.
+ * Falls back to DEFAULT_TEST_TIMEOUT_MS for missing, non-numeric, or non-positive values.
+ */
+export function getTestTimeoutMs(rawValue = GLib.getenv('NOMON_TEST_TIMEOUT_MS')) {
+    if (typeof rawValue !== 'string')
+        return DEFAULT_TEST_TIMEOUT_MS;
+    const trimmed = rawValue.trim();
+    if (!/^[0-9]+$/.test(trimmed))
+        return DEFAULT_TEST_TIMEOUT_MS;
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0)
+        return DEFAULT_TEST_TIMEOUT_MS;
+    return parsed;
+}
+
+/**
+ * Runs a synchronous or asynchronous test function with a GLib timeout guard.
+ */
+export async function runWithTimeout(fn, timeoutMs = getTestTimeoutMs(), label = 'test') {
+    const effectiveMs = Number.isSafeInteger(timeoutMs) && timeoutMs > 0
+        ? timeoutMs
+        : DEFAULT_TEST_TIMEOUT_MS;
+    let timerId = 0;
+    let taskPromise;
+    try {
+        const timeoutPromise = new Promise((_, reject) => {
+            timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, effectiveMs, () => {
+                timerId = 0;
+                reject(new Error(`Test timed out after ${effectiveMs}ms: ${label}`));
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+        taskPromise = Promise.resolve().then(() => fn());
+        // Suppress unhandled rejection warnings if the task rejects after timing out
+        taskPromise.catch(() => {});
+        return await Promise.race([taskPromise, timeoutPromise]);
+    } finally {
+        if (timerId !== 0) {
+            GLib.Source.remove(timerId);
+            timerId = 0;
+        }
+    }
+}
 
 /**
  * Registers a named test suite.
@@ -267,12 +314,13 @@ export async function runSuites() {
     let passed = 0;
     let failed = 0;
     const failures = [];
+    const testTimeoutMs = getTestTimeoutMs();
 
     for (const suite of suites) {
         print(`\n[${suite.name}]`);
         for (const tc of suite.tests) {
             try {
-                await tc.fn();
+                await runWithTimeout(tc.fn, testTimeoutMs, `${suite.name} > ${tc.name}`);
                 passed++;
                 print(`  PASS  ${tc.name}`);
             } catch (err) {

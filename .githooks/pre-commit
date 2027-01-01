@@ -6,10 +6,27 @@ set -euo pipefail
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 cd "$ROOT_DIR"
 
-STAGED_FILES=()
+RAW_STAGED_FILES=()
 while IFS= read -r -d '' file; do
-    [[ -f "$file" ]] && STAGED_FILES+=("$file")
+    RAW_STAGED_FILES+=("$file")
 done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+
+if [[ "${#RAW_STAGED_FILES[@]}" -eq 0 ]]; then
+    exit 0
+fi
+
+STAGE_DIR="$(mktemp -d)"
+trap 'rm -rf -- "$STAGE_DIR"' EXIT
+
+printf '%s\0' "${RAW_STAGED_FILES[@]}" \
+    | git checkout-index --stdin -z --prefix="$STAGE_DIR/" --force
+
+STAGED_FILES=()
+for file in "${RAW_STAGED_FILES[@]}"; do
+    if [[ -f "$STAGE_DIR/$file" && ! -L "$STAGE_DIR/$file" ]]; then
+        STAGED_FILES+=("$file")
+    fi
+done
 
 if [[ "${#STAGED_FILES[@]}" -eq 0 ]]; then
     exit 0
@@ -37,14 +54,14 @@ done
 # 1. Bash syntax and ShellCheck on staged shell scripts
 if [[ "${#SH_FILES[@]}" -gt 0 ]]; then
     for sh_file in "${SH_FILES[@]}"; do
-        if ! bash -n "$sh_file"; then
+        if ! bash -n -- "$STAGE_DIR/$sh_file"; then
             echo "[pre-commit] Bash syntax error: $sh_file" >&2
             ERRORS=$((ERRORS + 1))
         fi
     done
 
     if command -v shellcheck >/dev/null 2>&1; then
-        if ! shellcheck -S warning "${SH_FILES[@]}"; then
+        if ! (cd -- "$STAGE_DIR" && shellcheck -S warning -- "${SH_FILES[@]}"); then
             echo "[pre-commit] ShellCheck failed on staged shell scripts." >&2
             ERRORS=$((ERRORS + 1))
         fi
@@ -59,40 +76,45 @@ if [[ "${#JS_FILES[@]}" -gt 0 ]]; then
         if ! gjs -c "
             const GLib = imports.gi.GLib;
             const decoder = new TextDecoder('utf-8');
+            const stageDir = ARGV[0];
             let failed = 0;
-            for (let i = 0; i < ARGV.length; i++) {
-                const file = ARGV[i];
+            for (let i = 1; i < ARGV.length; i++) {
+                const rel = ARGV[i];
+                const stagedPath = GLib.build_filenamev([stageDir, rel]);
                 try {
-                    const [, bytes] = GLib.file_get_contents(file);
-                    Reflect.parse(decoder.decode(bytes), {target: 'module', source: file});
+                    const [, bytes] = GLib.file_get_contents(stagedPath);
+                    Reflect.parse(decoder.decode(bytes), {target: 'module', source: rel});
                 } catch (err) {
-                    print('[pre-commit] JavaScript syntax error (' + file + '): ' + (err?.message ?? err));
+                    print('[pre-commit] JavaScript syntax error (' + rel + '): ' + (err?.message ?? err));
                     failed += 1;
                 }
             }
             if (failed > 0)
                 imports.system.exit(1);
-        " "${JS_FILES[@]}"; then
+        " "$STAGE_DIR" "${JS_FILES[@]}"; then
             ERRORS=$((ERRORS + 1))
         fi
     elif command -v node >/dev/null 2>&1; then
         if ! node --no-warnings --experimental-vm-modules -e '
             const fs = require("node:fs");
+            const path = require("node:path");
             const vm = require("node:vm");
+            const stageDir = process.argv[1];
             let failed = 0;
-            for (let i = 1; i < process.argv.length; i++) {
-                const file = process.argv[i];
+            for (let i = 2; i < process.argv.length; i++) {
+                const rel = process.argv[i];
+                const stagedPath = path.join(stageDir, rel);
                 try {
-                    const code = fs.readFileSync(file, "utf8");
-                    new vm.SourceTextModule(code, {identifier: file});
+                    const code = fs.readFileSync(stagedPath, "utf8");
+                    new vm.SourceTextModule(code, {identifier: rel});
                 } catch (err) {
-                    console.error(`[pre-commit] JavaScript ESM syntax error (${file}): ${err?.message ?? err}`);
+                    console.error(`[pre-commit] JavaScript ESM syntax error (${rel}): ${err?.message ?? err}`);
                     failed += 1;
                 }
             }
             if (failed > 0)
                 process.exit(1);
-        ' "${JS_FILES[@]}"; then
+        ' "$STAGE_DIR" "${JS_FILES[@]}"; then
             ERRORS=$((ERRORS + 1))
         fi
     else
@@ -104,7 +126,7 @@ fi
 if [[ "${#MJS_FILES[@]}" -gt 0 ]]; then
     if command -v node >/dev/null 2>&1; then
         for mjs_file in "${MJS_FILES[@]}"; do
-            if ! node --check "$mjs_file"; then
+            if ! node --check -- "$STAGE_DIR/$mjs_file"; then
                 echo "[pre-commit] JavaScript ESM syntax error: $mjs_file" >&2
                 ERRORS=$((ERRORS + 1))
             fi
@@ -120,6 +142,7 @@ if command -v node >/dev/null 2>&1; then
         const fs = require("node:fs");
         const path = require("node:path");
 
+        const stageDir = process.argv[1];
         const excludedOpsec = new Set([
             "scripts/updates-logic.mjs",
             "scripts/check.sh",
@@ -142,12 +165,13 @@ if command -v node >/dev/null 2>&1; then
         ];
 
         const errors = [];
-        for (const rel of process.argv.slice(1)) {
+        for (const rel of process.argv.slice(2)) {
             if (binaryExts.has(path.extname(rel).toLowerCase()))
                 continue;
-            if (!fs.existsSync(rel) || !fs.statSync(rel).isFile())
+            const stagedPath = path.join(stageDir, rel);
+            if (!fs.existsSync(stagedPath) || !fs.lstatSync(stagedPath).isFile())
                 continue;
-            const content = fs.readFileSync(rel, "utf8");
+            const content = fs.readFileSync(stagedPath, "utf8");
             if (content.includes("\0"))
                 continue;
             for (const rule of secretRules) {
@@ -168,13 +192,14 @@ if command -v node >/dev/null 2>&1; then
                 console.error(err);
             process.exit(1);
         }
-    ' "${STAGED_FILES[@]}"; then
+    ' "$STAGE_DIR" "${STAGED_FILES[@]}"; then
         ERRORS=$((ERRORS + 1))
     fi
 else
     for file in "${STAGED_FILES[@]}"; do
-        if grep -Iq . "$file" 2>/dev/null; then
-            if grep -En '(\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bBearer[[:space:]]+[A-Za-z0-9._-]{20,}\b)' "$file" >&2; then
+        staged_path="$STAGE_DIR/$file"
+        if grep -Iq . -- "$staged_path" 2>/dev/null; then
+            if grep -En '(\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bBearer[[:space:]]+[A-Za-z0-9._-]{20,}\b)' -- "$staged_path" >&2; then
                 echo "[pre-commit] Secret pattern detected in $file" >&2
                 ERRORS=$((ERRORS + 1))
             fi
