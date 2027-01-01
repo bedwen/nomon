@@ -18,6 +18,9 @@ import {SalahStateService} from './services/salahStateService.js';
 
 export default class NomonSalahExtension extends Extension {
     enable() {
+        this.initTranslations();
+        const _ = s => this.gettext(s);
+
         this._tracker = new ResourceTracker();
         this._settings = this.getSettings();
 
@@ -27,6 +30,7 @@ export default class NomonSalahExtension extends Extension {
         const silentModeService = new SalahSilentModeService(this._tracker, this._settings);
         const notificationService = new SalahNotificationService(this._settings, {
             silentModeService,
+            t: _,
         });
         this._tracker.addCleanup(() => notificationService.dispose());
 
@@ -36,7 +40,8 @@ export default class NomonSalahExtension extends Extension {
             notificationService,
             state => {
                 dbusService?.emitStateChanged(state);
-            }
+            },
+            {t: _}
         );
 
         dbusService = new SalahDbusService(this._tracker, {

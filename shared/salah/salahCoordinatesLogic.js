@@ -50,6 +50,9 @@ export function hasConfiguredCoordinates(configured, latitude, longitude) {
     return hasValidNonZeroCoordinates(latitude, longitude);
 }
 
+const N_ = s => s;
+const identity = s => s;
+
 /**
  * Evaluates the consistent UI state of the "Enable Prayer Time Calculation"
  * toggle so it cannot be turned on while saved coordinates are invalid or
@@ -58,16 +61,18 @@ export function hasConfiguredCoordinates(configured, latitude, longitude) {
  * @param {boolean} configured
  * @param {number} latitude
  * @param {number} longitude
+ * @param {(text: string) => string} [t]
  * @returns {{canEnable: boolean, active: boolean, sensitive: boolean, subtitle: string}}
  */
-export function evaluateEnableToggleState(configured, latitude, longitude) {
+export function evaluateEnableToggleState(configured, latitude, longitude, t = identity) {
+    const translate = typeof t === 'function' ? t : identity;
     const canEnable = hasValidNonZeroCoordinates(latitude, longitude);
     if (!canEnable) {
         return {
             canEnable: false,
             active: false,
             sensitive: false,
-            subtitle: 'Select a city or apply valid non-zero coordinates below to enable prayer time calculation.',
+            subtitle: translate(N_('Select a city or apply valid non-zero coordinates below to enable prayer time calculation.')),
         };
     }
 
@@ -75,7 +80,7 @@ export function evaluateEnableToggleState(configured, latitude, longitude) {
         canEnable: true,
         active: Boolean(configured),
         sensitive: true,
-        subtitle: 'Calculate offline prayer times and reminders for your saved location.',
+        subtitle: translate(N_('Calculate offline prayer times and reminders for your saved location.')),
     };
 }
 
@@ -83,26 +88,55 @@ export function evaluateEnableToggleState(configured, latitude, longitude) {
  * Validates a single raw coordinate string against a numeric [min, max] range.
  *
  * @param {unknown} rawText
- * @param {{min: number, max: number, label: string}} bounds
+ * @param {{min: number, max: number, label: string, t?: (text: string) => string}} bounds
  * @returns {{valid: boolean, value: number | null, error: string}}
  */
-export function validateCoordinateInput(rawText, {min, max, label}) {
-    if (typeof rawText !== 'string')
-        return {valid: false, value: null, error: `${label} is required.`};
+export function validateCoordinateInput(rawText, {min, max, label, t = identity}) {
+    const translate = typeof t === 'function' ? t : identity;
+    if (typeof rawText !== 'string') {
+        return {
+            valid: false,
+            value: null,
+            error: translate(N_('{label} is required.')).replace('{label}', label),
+        };
+    }
 
     const trimmed = rawText.trim();
-    if (!trimmed)
-        return {valid: false, value: null, error: `${label} is required.`};
+    if (!trimmed) {
+        return {
+            valid: false,
+            value: null,
+            error: translate(N_('{label} is required.')).replace('{label}', label),
+        };
+    }
 
-    if (!DECIMAL_NUMBER_RE.test(trimmed))
-        return {valid: false, value: null, error: `${label} must be a valid decimal number.`};
+    if (!DECIMAL_NUMBER_RE.test(trimmed)) {
+        return {
+            valid: false,
+            value: null,
+            error: translate(N_('{label} must be a valid decimal number.')).replace('{label}', label),
+        };
+    }
 
     const num = Number(trimmed);
-    if (!Number.isFinite(num))
-        return {valid: false, value: null, error: `${label} must be a finite number.`};
+    if (!Number.isFinite(num)) {
+        return {
+            valid: false,
+            value: null,
+            error: translate(N_('{label} must be a finite number.')).replace('{label}', label),
+        };
+    }
 
-    if (num < min || num > max)
-        return {valid: false, value: null, error: `${label} must be between ${min} and ${max}.`};
+    if (num < min || num > max) {
+        return {
+            valid: false,
+            value: null,
+            error: translate(N_('{label} must be between {min} and {max}.'))
+                .replace('{label}', label)
+                .replace('{min}', String(min))
+                .replace('{max}', String(max)),
+        };
+    }
 
     return {valid: true, value: num, error: ''};
 }
@@ -112,18 +146,22 @@ export function validateCoordinateInput(rawText, {min, max, label}) {
  *
  * @param {unknown} latText
  * @param {unknown} lonText
+ * @param {(text: string) => string} [t]
  * @returns {{valid: boolean, latitude: number | null, longitude: number | null, latError: string, lonError: string}}
  */
-export function validateCoordinatePair(latText, lonText) {
+export function validateCoordinatePair(latText, lonText, t = identity) {
+    const translate = typeof t === 'function' ? t : identity;
     const lat = validateCoordinateInput(latText, {
         min: LATITUDE_MIN,
         max: LATITUDE_MAX,
-        label: 'Latitude',
+        label: translate(N_('Latitude')),
+        t: translate,
     });
     const lon = validateCoordinateInput(lonText, {
         min: LONGITUDE_MIN,
         max: LONGITUDE_MAX,
-        label: 'Longitude',
+        label: translate(N_('Longitude')),
+        t: translate,
     });
 
     return {

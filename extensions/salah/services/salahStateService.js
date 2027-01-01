@@ -15,7 +15,7 @@ const {calculateSalahTimes} = await import('../lib/shared/salah/salahCalculator.
     .catch(() => import('../../../shared/salah/salahCalculator.js'));
 const {formatGregorianDate, gregorianToHijri} = await import('../lib/shared/salah/hijriCalendar.js')
     .catch(() => import('../../../shared/salah/hijriCalendar.js'));
-const {FIVE_SALAH, SALAH_LABELS} = await import('../lib/shared/salah/salahReminderLogic.js')
+const {FIVE_SALAH, getSalahLabel} = await import('../lib/shared/salah/salahReminderLogic.js')
     .catch(() => import('../../../shared/salah/salahReminderLogic.js'));
 // Loaded from '../lib/shared/salah/salahSchedule.js' at runtime (with ../../../shared/ fallback for standalone GJS tests).
 const {
@@ -186,12 +186,13 @@ export class SalahStateService {
         settings,
         notificationService,
         onChange,
-        {interfaceSettings = undefined, getNow = null} = {}
+        {interfaceSettings = undefined, getNow = null, t = s => s} = {}
     ) {
         this._tracker = tracker;
         this._settings = settings;
         this._notificationService = notificationService;
         this._onChange = onChange;
+        this._t = typeof t === 'function' ? t : (s => s);
         this._getNow = typeof getNow === 'function'
             ? getNow
             : () => GLib.DateTime.new_now_local();
@@ -443,8 +444,8 @@ export class SalahStateService {
             cfg.longitude
         );
 
-        const gregorianDate = formatGregorianDate(year, month, day);
-        const hijriDate = gregorianToHijri(year, month, day, cfg.hijriAdjustment).formatted;
+        const gregorianDate = formatGregorianDate(year, month, day, this._t);
+        const hijriDate = gregorianToHijri(year, month, day, cfg.hijriAdjustment, this._t).formatted;
         const methodId = cfg.method;
 
         if (!active) {
@@ -463,7 +464,7 @@ export class SalahStateService {
                 nextPrayerRemainingMinutes: 0,
                 prayers: FIVE_SALAH.map(id => ({
                     id,
-                    label: SALAH_LABELS[id],
+                    label: getSalahLabel(id, this._t),
                     time: UNCONFIGURED_TIME_LABEL,
                     active: false,
                 })),
@@ -489,7 +490,7 @@ export class SalahStateService {
         }
 
         const clockFormat = this._clockFormat;
-        const formatTime = ms => formatLocalPrayerTime(ms, clockFormat);
+        const formatTime = ms => formatLocalPrayerTime(ms, clockFormat, this._t);
         let notificationPrayerTimes = null;
 
         if (todayTimes) {
@@ -536,14 +537,14 @@ export class SalahStateService {
             hijriDate,
             methodId,
             nextPrayer: activeId,
-            nextPrayerLabel: activeId ? (SALAH_LABELS[activeId] ?? activeId) : '',
+            nextPrayerLabel: activeId ? getSalahLabel(activeId, this._t) : '',
             nextPrayerIn: next ? formatCountdownShort(next.remainingMs) : '',
             nextPrayerRemainingMinutes: next && Number.isFinite(next.remainingMs) && next.remainingMs > 0
                 ? Math.max(0, Math.ceil(next.remainingMs / MS_PER_MINUTE))
                 : 0,
             prayers: FIVE_SALAH.map(id => ({
                 id,
-                label: SALAH_LABELS[id],
+                label: getSalahLabel(id, this._t),
                 time: todayTimes ? formatTime(todayTimes[id]) : UNCONFIGURED_TIME_LABEL,
                 active: id === activeId,
             })),

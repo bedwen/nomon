@@ -7,6 +7,9 @@
 
 import {MS_PER_MINUTE} from './solarAstronomy.js';
 
+const N_ = s => s;
+const identity = s => s;
+
 export const FIVE_SALAH = Object.freeze([
     'fajr',
     'dhuhr',
@@ -16,13 +19,27 @@ export const FIVE_SALAH = Object.freeze([
 ]);
 
 export const SALAH_LABELS = Object.freeze({
-    fajr: 'Fajr',
-    sunrise: 'Sunrise',
-    dhuhr: 'Dhuhr',
-    asr: 'Asr',
-    maghrib: 'Maghrib',
-    isha: 'Isha',
+    fajr: N_('Fajr'),
+    sunrise: N_('Sunrise'),
+    dhuhr: N_('Dhuhr'),
+    asr: N_('Asr'),
+    maghrib: N_('Maghrib'),
+    isha: N_('Isha'),
 });
+
+/**
+ * Returns the localized display label for a prayer identifier.
+ * Falls back to the English default when no translator `t` is supplied.
+ *
+ * @param {string} prayer
+ * @param {(text: string) => string} [t]
+ * @returns {string}
+ */
+export function getSalahLabel(prayer, t = identity) {
+    const translate = typeof t === 'function' ? t : identity;
+    const raw = SALAH_LABELS[prayer];
+    return raw ? translate(raw) : prayer;
+}
 
 const AT_TIME_EARLY_WINDOW_MS = 30_000;
 const AT_TIME_LATE_WINDOW_MS = 60_000;
@@ -40,10 +57,12 @@ export function evaluateSalahReminders({
     reminderMinutes = 15,
     notifyAtTime = true,
     firedKeys = new Set(),
+    t = identity,
 }) {
     if (!prayerTimes || typeof nowMs !== 'number' || !Number.isFinite(nowMs))
         return [];
 
+    const translate = typeof t === 'function' ? t : identity;
     const triggered = [];
     const safeLeadMinutes = Math.max(0, Math.trunc(reminderMinutes));
     const leadWindowMs = safeLeadMinutes * MS_PER_MINUTE;
@@ -54,7 +73,7 @@ export function evaluateSalahReminders({
             continue;
 
         const remainingMs = targetMs - nowMs;
-        const label = SALAH_LABELS[prayer];
+        const label = getSalahLabel(prayer, translate);
 
         if (reminderEnabled && safeLeadMinutes > 0
             && remainingMs > AT_TIME_EARLY_WINDOW_MS
@@ -62,13 +81,18 @@ export function evaluateSalahReminders({
             const key = `${dateKey}:${prayer}:pre:${safeLeadMinutes}`;
             if (!firedKeys.has(key)) {
                 const minsLeft = Math.max(1, Math.ceil(remainingMs / MS_PER_MINUTE));
+                const formattedTime = formatTime(targetMs);
                 triggered.push({
                     key,
                     kind: 'pre',
                     prayer,
                     remainingMinutes: minsLeft,
-                    title: `${label} in ${minsLeft} min`,
-                    body: `${label} prayer begins at ${formatTime(targetMs)}.`,
+                    title: translate(N_('{prayer} in {minutes} min'))
+                        .replace('{prayer}', label)
+                        .replace('{minutes}', String(minsLeft)),
+                    body: translate(N_('{prayer} prayer begins at {time}.'))
+                        .replace('{prayer}', label)
+                        .replace('{time}', formattedTime),
                 });
             }
         }
@@ -78,13 +102,17 @@ export function evaluateSalahReminders({
             && remainingMs >= -AT_TIME_LATE_WINDOW_MS) {
             const key = `${dateKey}:${prayer}:at`;
             if (!firedKeys.has(key)) {
+                const formattedTime = formatTime(targetMs);
                 triggered.push({
                     key,
                     kind: 'at',
                     prayer,
                     remainingMinutes: 0,
-                    title: `${label} Prayer Time`,
-                    body: `It is now time for ${label} (${formatTime(targetMs)}).`,
+                    title: translate(N_('{prayer} Prayer Time'))
+                        .replace('{prayer}', label),
+                    body: translate(N_('It is now time for {prayer} ({time}).'))
+                        .replace('{prayer}', label)
+                        .replace('{time}', formattedTime),
                 });
             }
         }

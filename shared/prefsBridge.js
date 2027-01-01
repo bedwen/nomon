@@ -246,13 +246,15 @@ export async function launchNomonManager(target, {
     extensionPath = null,
     spawnFn = argv => Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE),
     resolveArgvFn = resolveManagerLaunchArgv,
+    t = s => s,
 } = {}) {
+    const translate = typeof t === 'function' ? t : (s => s);
     const argv = await resolveArgvFn(target, {cancellable, extensionPath});
     if (!argv) {
         return {
             ok: false,
             argv: null,
-            reason: 'Nomon Manager could not be found. Launch it with "make ui" from the Nomon repository or install nomon-manager in ~/.local/bin.',
+            reason: translate('Nomon Manager could not be found. Launch it with "make ui" from the Nomon repository or install nomon-manager in ~/.local/bin.'),
         };
     }
 
@@ -264,7 +266,7 @@ export async function launchNomonManager(target, {
         return {
             ok: false,
             argv,
-            reason: `Could not launch Nomon Manager: ${message}`,
+            reason: translate('Could not launch Nomon Manager: {error}').replace('{error}', message),
         };
     }
 }
@@ -384,7 +386,9 @@ export function fillManagerBridgePreferencesWindow({
     dependency = null,
     queryDependencyFn = queryExtensionDependencyStatus,
     enableExtensionFn = enableShellExtensionAsync,
+    t = s => s,
 }) {
+    const translate = typeof t === 'function' ? t : (s => s);
     const tracker = new ResourceTracker();
     const safeSlug = normalizeExtensionSlug(slug) || 'island';
 
@@ -426,13 +430,13 @@ export function fillManagerBridgePreferencesWindow({
     });
 
     const openBtn = new Gtk.Button({
-        label: 'Open in Nomon Manager',
+        label: translate('Open in Nomon Manager'),
         halign: Gtk.Align.CENTER,
         css_classes: ['suggested-action', 'pill'],
     });
     openBtn.update_property?.(
         [Gtk.AccessibleProperty.LABEL],
-        [`Open ${title} in Nomon Manager`]
+        [translate('Open {title} in Nomon Manager').replace('{title}', title)]
     );
     contentBox.append(openBtn);
 
@@ -473,25 +477,25 @@ export function fillManagerBridgePreferencesWindow({
             return;
         launchInFlight = true;
         openBtn.sensitive = false;
-        showNotice('Opening Nomon Manager…');
+        showNotice(translate('Opening Nomon Manager…'));
 
         const cancellable = launchScope.createCancellable();
-        launchNomonManager(safeSlug, {cancellable, extensionPath})
+        launchNomonManager(safeSlug, {cancellable, extensionPath, t: translate})
             .then(result => {
                 if (tracker.disposed)
                     return;
                 if (result.ok) {
-                    showNotice('Opened in Nomon Manager.');
+                    showNotice(translate('Opened in Nomon Manager.'));
                     window.add_toast?.(new Adw.Toast({
-                        title: `Opened ${title} in Nomon Manager`,
+                        title: translate('Opened {title} in Nomon Manager').replace('{title}', title),
                         use_markup: false,
                     }));
                 } else {
                     const fallback = result.reason ||
-                        'Nomon Manager is unavailable. Run "make ui" from the Nomon repository to edit these settings.';
+                        translate('Nomon Manager is unavailable. Run "make ui" from the Nomon repository to edit these settings.');
                     showNotice(fallback);
                     window.add_toast?.(new Adw.Toast({
-                        title: 'Nomon Manager not found',
+                        title: translate('Nomon Manager not found'),
                         use_markup: false,
                     }));
                 }
@@ -500,7 +504,7 @@ export function fillManagerBridgePreferencesWindow({
                 if (tracker.disposed)
                     return;
                 showNotice(
-                    'Nomon Manager is unavailable. Run "make ui" from the Nomon repository to edit these settings.'
+                    translate('Nomon Manager is unavailable. Run "make ui" from the Nomon repository to edit these settings.')
                 );
             })
             .finally(() => {

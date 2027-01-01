@@ -13,15 +13,18 @@ const MessageTray = await import('resource:///org/gnome/shell/ui/messageTray.js'
 const {evaluateSalahReminders} = await import('../lib/shared/salah/salahReminderLogic.js')
     .catch(() => import('../../../shared/salah/salahReminderLogic.js'));
 
+const N_ = s => s;
+
 export const SILENT_MODE_ICON = 'audio-volume-muted-symbolic';
-export const UNMUTE_ACTION_LABEL = 'Unmute Now';
+export const UNMUTE_ACTION_LABEL = N_('Unmute Now');
 
 export class SalahNotificationService {
-    constructor(settings, {silentModeService = null, mainModule = Main, messageTrayModule = MessageTray} = {}) {
+    constructor(settings, {silentModeService = null, mainModule = Main, messageTrayModule = MessageTray, t = s => s} = {}) {
         this._settings = settings;
         this._silentModeService = silentModeService;
         this._main = mainModule;
         this._messageTray = messageTrayModule;
+        this._t = typeof t === 'function' ? t : (s => s);
         this._notificationSource = null;
         this._firedKeys = new Set();
         this._currentDateKey = '';
@@ -56,6 +59,7 @@ export class SalahNotificationService {
             reminderMinutes: reminderMinutes ?? this._settings.get_int('reminder-minutes'),
             notifyAtTime: notifyAtTime ?? this._settings.get_boolean('notify-at-time'),
             firedKeys: this._firedKeys,
+            t: this._t,
         });
 
         const shouldUseSilentMode = silentModeEnabled ?? this._readSilentModeEnabled();
@@ -95,7 +99,7 @@ export class SalahNotificationService {
         }
 
         const source = new MT.Source({
-            title: 'Nomon Salah',
+            title: this._t('Nomon Salah'),
             iconName: iconName || 'preferences-system-time-symbolic',
         });
         this._notificationSource = source;
@@ -113,7 +117,7 @@ export class SalahNotificationService {
             this._playSound(item.title);
 
         if (silentActive) {
-            const body = `${item.body} · Silent Mode active`;
+            const body = this._t('{body} · Silent Mode active').replace('{body}', item.body);
             const source = this._ensureSource(SILENT_MODE_ICON);
             const MT = this._messageTray;
             if (source && MT?.Notification) {
@@ -127,7 +131,7 @@ export class SalahNotificationService {
                         body,
                         ...(gicon ? {gicon} : {}),
                     });
-                    notification.addAction?.(UNMUTE_ACTION_LABEL, () => {
+                    notification.addAction?.(this._t(UNMUTE_ACTION_LABEL), () => {
                         this._silentModeService?.restore?.({manual: true});
                     });
                     source.addNotification?.(notification);

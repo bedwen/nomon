@@ -7,7 +7,7 @@ SHELL_QUOTE = '$(subst $(SQUOTE),$(SQUOTE)"$(SQUOTE)"$(SQUOTE),$(1))'
 EXT_ARGS = $(foreach t,$(EXT_TARGETS),$(call SHELL_QUOTE,$(t)))
 COEXISTENCE_FLAG := $(if $(filter 1 true yes on,$(strip $(value COEXISTENCE))),--coexistence)
 
-.PHONY: help new build install update uninstall pack check test ui focus install-focus-app uninstall-focus-app site dev test-visual logs clean
+.PHONY: help new build install update uninstall pack pot i18n-pot check test ui focus install-focus-app uninstall-focus-app site dev test-visual logs clean
 
 help:
 	@echo "Nomon — Zero-Dependency GNOME Shell Extension Infrastructure"
@@ -19,6 +19,7 @@ help:
 	@echo "  make update                             Pull latest changes and update only currently installed extensions"
 	@echo "  make uninstall EXT=slug | EXTS=\"a b\"    Uninstall selected extension(s) (or EXTS=all)"
 	@echo "  make pack [EXT=slug | EXTS=\"a b\"]       Package all or selected extension(s) as .shell-extension.zip"
+	@echo "  make pot [EXT=slug | EXTS=\"a b\"]        Extract gettext .pot translation template(s) (alias: i18n-pot)"
 	@echo "  make check                              Run sync I/O, monkey-patch, and schema checks"
 	@echo "  make test                               Run GJS unit test suite"
 	@echo "  make ui                                 Open native GTK 4 / Libadwaita manager UI"
@@ -48,6 +49,11 @@ uninstall:
 
 pack:
 	@./scripts/build.sh --pack $(if $(EXT_TARGETS),-- $(EXT_ARGS))
+
+pot:
+	@./scripts/extract-pot.sh $(if $(EXT_TARGETS),-- $(EXT_ARGS))
+
+i18n-pot: pot
 
 check:
 	@./scripts/check.sh
