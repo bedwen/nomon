@@ -40,6 +40,7 @@ import {
     listLeafIds,
     promoteLeafToPrimary,
     reconcileTree,
+    remapWorkspaceTreesOnRemoval,
     removeLeaf,
     resizeLeafByEdges,
     resolveBspDropTarget,
@@ -1212,5 +1213,116 @@ describe('insetWindowUtils & bspLayout: mouse edge/corner BSP split-ratio resizi
         // Complete cleanup across all lifecycle/environment transitions
         const cancelCount = (autoTileSrc.match(/this\._cancelBspResize\(\)/g) ?? []).length;
         assert(cancelCount >= 8, `Expected _cancelBspResize() cleanup across all lifecycle hooks, found ${cancelCount}`);
+    });
+});
+
+describe('bspLayout: dynamic workspace tree remapping on workspace-removed', () => {
+    test('remapWorkspaceTreesOnRemoval removes target workspace, shifts higher indices down, and preserves lower indices and ratios', () => {
+        const ws0Mon0 = createSplit(SPLIT_ORIENTATIONS.HORIZONTAL, createLeaf(1), createLeaf(2), 0.65);
+        const ws1Mon0 = createSplit(SPLIT_ORIENTATIONS.VERTICAL, createLeaf(3), createLeaf(4), 0.4);
+        const ws1Mon1 = createLeaf(5);
+        const ws2Mon0 = createSplit(SPLIT_ORIENTATIONS.HORIZONTAL, createLeaf(6), createLeaf(7), 0.72);
+        const ws2Mon1 = createSplit(SPLIT_ORIENTATIONS.VERTICAL, createLeaf(8), createLeaf(9), 0.3);
+        const ws3Mon0 = createLeaf(10);
+
+        const original = new Map([
+            ['0:0', ws0Mon0],
+            ['1:0', ws1Mon0],
+            ['1:1', ws1Mon1],
+            ['2:0', ws2Mon0],
+            ['2:1', ws2Mon1],
+            ['3:0', ws3Mon0],
+        ]);
+
+        const remapped = remapWorkspaceTreesOnRemoval(original, 1);
+
+        // Input map is never mutated
+        assertEqual(original.size, 6);
+        assertEqual(original.get('2:0'), ws2Mon0);
+
+        // Removed workspace entries (1:0, 1:1) are dropped; ws 0 preserved; ws 2 -> 1 and ws 3 -> 2
+        assertEqual(remapped.size, 4);
+        assertEqual(remapped.get('0:0'), ws0Mon0);
+        assertEqual(remapped.get('0:0').ratio, 0.65);
+        assertEqual(remapped.get('1:0'), ws2Mon0);
+        assertEqual(remapped.get('1:0').ratio, 0.72);
+        assertEqual(remapped.get('1:1'), ws2Mon1);
+        assertEqual(remapped.get('1:1').ratio, 0.3);
+        assertEqual(remapped.get('2:0'), ws3Mon0);
+        assertEqual(remapped.has('3:0'), false);
+    });
+
+    test('remapWorkspaceTreesOnRemoval handles first, last, out-of-range, multi-digit, and invalid inputs safely', () => {
+        const treeA = createLeaf(11);
+        const treeB = createLeaf(22);
+        const treeC = createLeaf(33);
+        const trees = new Map([
+            ['0:0', treeA],
+            ['1:0', treeB],
+            ['10:2', treeC],
+        ]);
+
+        // Removing workspace 0 shifts all remaining workspaces down
+        const afterZero = remapWorkspaceTreesOnRemoval(trees, 0);
+        assertEqual(afterZero.size, 2);
+        assertEqual(afterZero.get('0:0'), treeB);
+        assertEqual(afterZero.get('9:2'), treeC);
+
+        // Removing workspace beyond max index preserves all entries
+        const afterHigh = remapWorkspaceTreesOnRemoval(trees, 25);
+        assertEqual(afterHigh.size, 3);
+        assertEqual(afterHigh.get('0:0'), treeA);
+        assertEqual(afterHigh.get('1:0'), treeB);
+        assertEqual(afterHigh.get('10:2'), treeC);
+
+        // Invalid removedIndex returns an unchanged shallow copy
+        const invalidNeg = remapWorkspaceTreesOnRemoval(trees, -1);
+        assertEqual(invalidNeg.size, 3);
+        assert(invalidNeg !== trees);
+        assertEqual(remapWorkspaceTreesOnRemoval(trees, NaN).size, 3);
+        assertEqual(remapWorkspaceTreesOnRemoval(trees, 1.5).size, 3);
+        assertEqual(remapWorkspaceTreesOnRemoval(trees, null).size, 3);
+        assertEqual(remapWorkspaceTreesOnRemoval(trees, '1').size, 3);
+
+        // Non-Map input returns empty Map
+        assertEqual(remapWorkspaceTreesOnRemoval(null, 0).size, 0);
+        assertEqual(remapWorkspaceTreesOnRemoval({}, 0).size, 0);
+
+        // Malformed keys are ignored cleanly
+        const withMalformed = new Map([
+            ['badkey', treeA],
+            [':0', treeA],
+            ['1:', treeA],
+            ['-1:0', treeA],
+            ['2:0', treeB],
+        ]);
+        const cleaned = remapWorkspaceTreesOnRemoval(withMalformed, 0);
+        assertEqual(cleaned.size, 1);
+        assertEqual(cleaned.get('1:0'), treeB);
+    });
+
+    test('AutoTileService preserves surviving workspace trees on workspace-removed with defensive clear fallback', async () => {
+        const autoTileSrc = await readTextFile('extensions/inset/services/autoTileService.js');
+
+        assert(
+            autoTileSrc.includes('remapWorkspaceTreesOnRemoval'),
+            'AutoTileService must import and call remapWorkspaceTreesOnRemoval'
+        );
+        assert(
+            autoTileSrc.includes("'workspace-removed', (_workspaceManager, removedIndex) =>"),
+            'workspace-removed listener must accept removedIndex'
+        );
+        assert(
+            autoTileSrc.includes('this._trees = remapWorkspaceTreesOnRemoval(this._trees, removedIndex);'),
+            'workspace-removed listener must remap _trees via remapWorkspaceTreesOnRemoval'
+        );
+        assert(
+            autoTileSrc.includes('this._zoomedWindowIds = remapWorkspaceTreesOnRemoval(this._zoomedWindowIds, removedIndex);'),
+            'workspace-removed listener must remap _zoomedWindowIds via remapWorkspaceTreesOnRemoval'
+        );
+        assert(
+            autoTileSrc.includes('if (Number.isInteger(removedIndex) && removedIndex >= 0)'),
+            'workspace-removed listener must guard removedIndex and fall back to defensive clear when invalid'
+        );
     });
 });

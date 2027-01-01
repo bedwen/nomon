@@ -38,6 +38,7 @@ import {
 } from '../extensions/inset/logic/focusBorderLogic.js';
 import {
     DEFAULT_ISLAND_CLEARANCE_PX,
+    DEFAULT_TOP_PANEL_HEIGHT_PX,
     DOCK_EDGES,
     MIN_WINDOW_HEIGHT,
     MIN_WINDOW_WIDTH,
@@ -46,6 +47,7 @@ import {
     VALID_TILE_SLOTS,
     clamp,
     clampGapsToWorkArea,
+    clampRectToWorkArea,
     computeDockClearance,
     computeFallbackRestoreRect,
     computeFlipTransform,
@@ -67,6 +69,7 @@ import {
     rectsMatch,
     shouldRestoreOnMaximize,
     resolveDockPreferredMonitor,
+    resolveTopPanelLogicalHeight,
     sanitizeScaleFactor,
     shouldApplyDockClearance,
     shouldWindowInsetHandleGeometry,
@@ -2281,6 +2284,227 @@ describe('focusBorderLogic: eligibility, normalization, HiDPI geometry, and wiri
         assert(
             !/from\s+['"]\.\.\/services\/|import\s*\(\s*['"]\.\.\/services\//.test(overlaySrc),
             'focusBorderOverlay.js must never import from ../services/'
+        );
+    });
+});
+
+describe('insetGeometry: multi-monitor pre-maximize bounds clamping & zero-top-strut panel height', () => {
+    test('clampRectToWorkArea preserves in-bounds rects on the same monitor and clamps oversized rects', () => {
+        const workArea = {x: 0, y: 32, width: 1920, height: 1048};
+
+        // Already inside workArea -> exact preservation
+        const inside = {x: 200, y: 120, width: 900, height: 600};
+        assertDeepEqual(
+            clampRectToWorkArea(inside, workArea, {sourceWorkArea: workArea}),
+            inside
+        );
+
+        // Oversized rect from a larger 4K monitor -> shrunk and placed inside target workArea
+        const oversized = {x: 2500, y: 1600, width: 2800, height: 1600};
+        assertDeepEqual(
+            clampRectToWorkArea(oversized, workArea),
+            {x: 0, y: 32, width: 1920, height: 1048}
+        );
+
+        // Off-screen rect (e.g. disconnected external monitor to the right or left)
+        const offRight = {x: 2200, y: 150, width: 800, height: 600};
+        assertDeepEqual(
+            clampRectToWorkArea(offRight, workArea),
+            {x: 1120, y: 150, width: 800, height: 600}
+        );
+
+        const offLeft = {x: -1200, y: -200, width: 800, height: 600};
+        assertDeepEqual(
+            clampRectToWorkArea(offLeft, workArea),
+            {x: 0, y: 32, width: 800, height: 600}
+        );
+    });
+
+    test('clampRectToWorkArea preserves relative offset from sourceWorkArea across monitors', () => {
+        const sourceWorkArea = {x: 0, y: 32, width: 1920, height: 1048};
+        const secondaryWorkArea = {x: 1920, y: 0, width: 1280, height: 720};
+
+        // Relative offset (100, 80) from sourceWorkArea -> preserved on secondaryWorkArea
+        const rect = {x: 100, y: 112, width: 800, height: 500};
+        assertDeepEqual(
+            clampRectToWorkArea(rect, secondaryWorkArea, {sourceWorkArea}),
+            {x: 2020, y: 80, width: 800, height: 500}
+        );
+
+        // Relative offset near bottom-right of larger monitor -> clamped strictly inside smaller monitor
+        const bottomRight = {x: 1000, y: 400, width: 800, height: 500};
+        const clamped = clampRectToWorkArea(bottomRight, secondaryWorkArea, {sourceWorkArea});
+        assertDeepEqual(clamped, {x: 2400, y: 220, width: 800, height: 500});
+        assert(clamped.x >= secondaryWorkArea.x);
+        assert(clamped.y >= secondaryWorkArea.y);
+        assert(clamped.x + clamped.width <= secondaryWorkArea.x + secondaryWorkArea.width);
+        assert(clamped.y + clamped.height <= secondaryWorkArea.y + secondaryWorkArea.height);
+    });
+
+    test('clampRectToWorkArea enforces minWidth/minHeight and rejects invalid inputs', () => {
+        const tinyWorkArea = {x: 10, y: 20, width: 50, height: 40};
+        assertDeepEqual(
+            clampRectToWorkArea({x: 0, y: 0, width: 10, height: 10}, tinyWorkArea),
+            {x: 10, y: 20, width: 50, height: 40}
+        );
+
+        const normalArea = {x: 0, y: 0, width: 1000, height: 800};
+        assertDeepEqual(
+            clampRectToWorkArea({x: 50, y: 60, width: 20, height: 30}, normalArea, {minWidth: 120, minHeight: 90}),
+            {x: 50, y: 60, width: 120, height: 90}
+        );
+
+        assertEqual(clampRectToWorkArea(null, normalArea), null);
+        assertEqual(clampRectToWorkArea({x: 0, y: 0, width: 0, height: 100}, normalArea), null);
+        assertEqual(clampRectToWorkArea({x: 0, y: 0, width: 100, height: 100}, null), null);
+        assertEqual(clampRectToWorkArea({x: NaN, y: 0, width: 100, height: 100}, normalArea), null);
+    });
+
+    test('resolveTopPanelLogicalHeight returns 0 when workArea has zero or negative top strut even if panelBox has positive height', () => {
+        // Bottom or side panel layout: workArea.y === monitor.y while panelBox still reports positive height
+        assertEqual(
+            resolveTopPanelLogicalHeight({
+                monitor: {x: 0, y: 0, width: 1920, height: 1080},
+                workArea: {x: 0, y: 0, width: 1920, height: 1032},
+                panelBox: {y: 1032, height: 48, visible: true},
+                scaleFactor: 1,
+            }),
+            0
+        );
+
+        // Side panel layout on stacked monitor (non-zero monitor.y)
+        assertEqual(
+            resolveTopPanelLogicalHeight({
+                monitor: {x: 0, y: 1080, width: 1920, height: 1080},
+                workArea: {x: 48, y: 1080, width: 1872, height: 1080},
+                panelBox: {y: 1080, height: 48, visible: true},
+                scaleFactor: 2,
+            }),
+            0
+        );
+
+        // Defensive negative top strut also returns 0
+        assertEqual(
+            resolveTopPanelLogicalHeight({
+                monitor: {y: 100},
+                workArea: {y: 90},
+                panelBox: {y: 0, height: 32, visible: true},
+                scaleFactor: 1,
+            }),
+            0
+        );
+
+        // Integrates cleanly with computeIslandClearance when hideTopPanel is false and top strut is 0
+        assertEqual(
+            computeIslandClearance({
+                hideTopPanel: false,
+                topMargin: 8,
+                compactHeight: 32,
+                topPanelHeight: 0,
+            }),
+            40
+        );
+    });
+
+    test('resolveTopPanelLogicalHeight computes scaled positive top strut and only falls back when monitor or workArea is unavailable', () => {
+        // Standard top bar at 1x and 2x HiDPI and 1.25x fractional scaling
+        assertEqual(
+            resolveTopPanelLogicalHeight({
+                monitor: {x: 0, y: 0, width: 1920, height: 1080},
+                workArea: {x: 0, y: 32, width: 1920, height: 1048},
+                panelBox: {y: 0, height: 48, visible: true},
+                scaleFactor: 1,
+            }),
+            32
+        );
+        assertEqual(
+            resolveTopPanelLogicalHeight({
+                monitor: {x: 0, y: 0, width: 3840, height: 2160},
+                workArea: {x: 0, y: 64, width: 3840, height: 2096},
+                scaleFactor: 2,
+            }),
+            32
+        );
+        assertEqual(
+            resolveTopPanelLogicalHeight({
+                monitor: {x: 0, y: 1080, width: 1920, height: 1080},
+                workArea: {x: 0, y: 1120, width: 1920, height: 1040},
+                scaleFactor: 1.25,
+            }),
+            32
+        );
+
+        // Missing workArea -> falls back to visible top-aligned panelBox.height
+        assertEqual(
+            resolveTopPanelLogicalHeight({
+                monitor: {y: 0},
+                workArea: null,
+                panelBox: {y: 0, height: 36, visible: true},
+                scaleFactor: 1,
+            }),
+            36
+        );
+        assertEqual(
+            resolveTopPanelLogicalHeight({
+                monitor: null,
+                workArea: null,
+                panelBox: {height: 72, visible: true},
+                scaleFactor: 2,
+            }),
+            36
+        );
+
+        // Missing workArea with hidden or bottom-aligned panelBox -> falls back to DEFAULT_TOP_PANEL_HEIGHT_PX
+        assertEqual(
+            resolveTopPanelLogicalHeight({
+                monitor: {y: 0},
+                workArea: null,
+                panelBox: {y: 0, height: 36, visible: false},
+                scaleFactor: 1,
+            }),
+            DEFAULT_TOP_PANEL_HEIGHT_PX
+        );
+        assertEqual(
+            resolveTopPanelLogicalHeight({
+                monitor: {y: 0},
+                workArea: null,
+                panelBox: {y: 1032, height: 48, visible: true},
+                scaleFactor: 1,
+            }),
+            DEFAULT_TOP_PANEL_HEIGHT_PX
+        );
+        assertEqual(
+            resolveTopPanelLogicalHeight({
+                monitor: null,
+                workArea: null,
+                panelBox: null,
+                scaleFactor: 0,
+            }),
+            DEFAULT_TOP_PANEL_HEIGHT_PX
+        );
+    });
+
+    test('WindowInsetService and EnvironmentSyncService wire multi-monitor bounds clamping and panel height resolution', async () => {
+        const [insetServiceSrc, envSyncSrc] = await Promise.all([
+            readTextFile('extensions/inset/services/windowInsetService.js'),
+            readTextFile('extensions/inset/services/environmentSyncService.js'),
+        ]);
+
+        assert(
+            insetServiceSrc.includes('clampRectToWorkArea('),
+            'WindowInsetService must use clampRectToWorkArea'
+        );
+        assert(
+            insetServiceSrc.includes('this._adaptPreMaximizeBoundsToMonitor(metaWindow, monitorIndex)'),
+            'WindowInsetService window-entered-monitor handler must adapt pre-maximize bounds to the new monitor'
+        );
+        assert(
+            insetServiceSrc.includes('workArea: ctx?.workArea ?? null'),
+            'WindowInsetService._recordPreMaximizeBounds must store source monitor workArea alongside saved rect'
+        );
+        assert(
+            envSyncSrc.includes('resolveTopPanelLogicalHeight({'),
+            'EnvironmentSyncService._getTopPanelLogicalHeight must delegate to resolveTopPanelLogicalHeight'
         );
     });
 });

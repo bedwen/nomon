@@ -30,6 +30,7 @@ import {
     DEFAULT_RECT_TOLERANCE_PX,
     DEFAULT_WORKAREA_COVER_TOLERANCE_PX,
     TILE_SLOTS,
+    clampRectToWorkArea,
     computeFallbackRestoreRect,
     computePaddedRect,
     computeTiledRect,
@@ -223,13 +224,15 @@ export class WindowInsetService {
                 this._recordPreMaximizeBounds(metaWindow);
         });
 
-        this._tracker.connect(this._display, 'window-entered-monitor', (_display, _monitorIndex, metaWindow) => {
+        this._tracker.connect(this._display, 'window-entered-monitor', (_display, monitorIndex, metaWindow) => {
             if (!this._shouldHandleGeometry())
                 return;
             if (!metaWindow || isObjectDisposed(metaWindow))
                 return;
             if (this._grabbedWindows.has(metaWindow) || this._adjustingWindows.has(metaWindow))
                 return;
+
+            this._adaptPreMaximizeBoundsToMonitor(metaWindow, monitorIndex);
 
             const slot = this._managedSlots.get(metaWindow);
             if (slot) {
@@ -810,8 +813,33 @@ export class WindowInsetService {
             return;
 
         const rect = readFrameRect(metaWindow);
-        if (rect)
-            this._preMaximizeBounds.set(metaWindow, rect);
+        if (rect) {
+            const ctx = this._getMonitorContext(metaWindow);
+            this._preMaximizeBounds.set(metaWindow, {
+                rect,
+                workArea: ctx?.workArea ?? null,
+            });
+        }
+    }
+
+    _adaptPreMaximizeBoundsToMonitor(metaWindow, monitorIndex) {
+        const saved = this._preMaximizeBounds.get(metaWindow);
+        if (!saved)
+            return;
+
+        const ctx = this._getMonitorContextByIndex(monitorIndex) ?? this._getMonitorContext(metaWindow);
+        if (!ctx?.workArea)
+            return;
+
+        const rawRect = saved.rect ?? saved;
+        const sourceWorkArea = saved.workArea ?? null;
+        const adapted = clampRectToWorkArea(rawRect, ctx.workArea, {sourceWorkArea});
+        if (adapted) {
+            this._preMaximizeBounds.set(metaWindow, {
+                rect: adapted,
+                workArea: ctx.workArea,
+            });
+        }
     }
 
     _readStageScaleFactor() {
@@ -1119,11 +1147,26 @@ export class WindowInsetService {
             return false;
         }
 
-        let savedRect = this._preMaximizeBounds.get(metaWindow);
-        if (!savedRect) {
-            const ctx = this._getMonitorContext(metaWindow);
-            savedRect = ctx ? computeFallbackRestoreRect(ctx.workArea) : null;
+        const ctx = this._getMonitorContext(metaWindow);
+        const saved = this._preMaximizeBounds.get(metaWindow);
+        const rawRect = saved?.rect ?? saved ?? null;
+        const sourceWorkArea = saved?.workArea ?? null;
+
+        let savedRect = null;
+        if (rawRect && ctx?.workArea) {
+            savedRect = clampRectToWorkArea(rawRect, ctx.workArea, {sourceWorkArea});
+            if (savedRect) {
+                this._preMaximizeBounds.set(metaWindow, {
+                    rect: savedRect,
+                    workArea: ctx.workArea,
+                });
+            }
+        } else if (rawRect) {
+            savedRect = rawRect;
         }
+
+        if (!savedRect && ctx?.workArea)
+            savedRect = computeFallbackRestoreRect(ctx.workArea);
         if (!savedRect)
             return false;
 

@@ -1218,3 +1218,42 @@ export function applyBspDrop(
         return root;
     }
 }
+
+/**
+ * Immutably remaps a `Map<"${wsIndex}:${monitorIndex}", value>` when the
+ * workspace at `removedIndex` is closed (e.g. GNOME dynamic workspaces):
+ * - Removes entries belonging to `removedIndex`.
+ * - Shifts entries with `wsIndex > removedIndex` down to `wsIndex - 1`.
+ * - Preserves entries with `wsIndex < removedIndex` unchanged.
+ *
+ * Returns a new Map without mutating the input.
+ */
+export function remapWorkspaceTreesOnRemoval(trees, removedIndex) {
+    const next = new Map();
+    if (!(trees instanceof Map))
+        return next;
+
+    if (!Number.isInteger(removedIndex) || removedIndex < 0)
+        return new Map(trees);
+
+    for (const [key, value] of trees.entries()) {
+        if (typeof key !== 'string')
+            continue;
+        const separatorIdx = key.indexOf(':');
+        if (separatorIdx <= 0 || separatorIdx === key.length - 1)
+            continue;
+        const wsPart = key.slice(0, separatorIdx);
+        if (!/^\d+$/.test(wsPart))
+            continue;
+
+        const wsIndex = Number.parseInt(wsPart, 10);
+        if (wsIndex === removedIndex)
+            continue;
+
+        const monitorSuffix = key.slice(separatorIdx + 1);
+        const nextWsIndex = wsIndex > removedIndex ? wsIndex - 1 : wsIndex;
+        next.set(`${nextWsIndex}:${monitorSuffix}`, value);
+    }
+
+    return next;
+}
