@@ -495,20 +495,16 @@ describe('3. VolumeService, QuickControlsSectionView, extension.js & CSS Contrac
             'QuickControlsSectionView must render mic mute toggle button alongside capsule sliders');
         assert(viewSrc.includes('this._nightLightBtn') && viewSrc.includes('updateNightLight('),
             'QuickControlsSectionView must render Night Light toggle button beside brightness slider');
-        assert(viewSrc.includes('this._inputToggleBtn') && viewSrc.includes('this._inputDrawer'),
-            'QuickControlsSectionView must render input device toggle button and drawer');
-        assert(!viewSrc.includes('this._inputToggleBtn = this._micMuteBtn'),
-            'QuickControlsSectionView must render a dedicated input toggle button instead of aliasing _micMuteBtn');
-        assert(viewSrc.includes('this._inputToggleIcon') &&
-            viewSrc.includes('nomon-island-input-toggle-btn') &&
-            viewSrc.includes('nomon-island-input-toggle-icon'),
-            'QuickControlsSectionView must render a visible input dropdown chevron button and icon');
-        assert(viewSrc.includes('this._inputToggleBtn.visible = hasMultipleInputs') &&
-            viewSrc.includes('this._inputToggleBtn.reactive = hasMultipleInputs') &&
-            viewSrc.includes('this._inputToggleBtn.can_focus = hasMultipleInputs'),
-            'QuickControlsSectionView must toggle input dropdown visibility, reactivity, and focus for 2+ inputs');
-        assert(viewSrc.includes("this._inputToggleIcon.icon_name = this._inputDrawerExpanded\n            ? 'pan-up-symbolic'\n            : 'pan-down-symbolic'"),
-            'QuickControlsSectionView must flip input chevron between pan-down-symbolic and pan-up-symbolic');
+        assert(viewSrc.includes('this._inputDrawer') &&
+            viewSrc.includes('this._toggleInputDrawer()'),
+            'QuickControlsSectionView must render input device drawer and right-click toggle handler');
+        assert(!viewSrc.includes('this._inputToggleBtn') &&
+            !viewSrc.includes('this._inputToggleIcon') &&
+            !viewSrc.includes('nomon-island-input-toggle-btn') &&
+            !viewSrc.includes('nomon-island-input-toggle-icon'),
+            'QuickControlsSectionView must not render an unnecessary down-arrow button next to the microphone icon');
+        assert(viewSrc.includes('this._micMuteBtn.accessible_name = `${base} (Right-click: ${switcherHint})`'),
+            'QuickControlsSectionView must expose right-click input switcher hint on _micMuteBtn accessible name');
         assert(viewSrc.includes('_inputDrawerItemsScope = this._tracker.createScope()'),
             'Input drawer must scope child signal handlers via createScope()');
         assert(viewSrc.includes('this.collapseInputDrawer({notify: false})'),
@@ -540,17 +536,21 @@ describe('3. VolumeService, QuickControlsSectionView, extension.js & CSS Contrac
         assert(extSrc.includes('quickControlsSection.collapseInputDrawer({notify: false})'),
             'extension.js must collapse input drawer when Island closes');
 
-        // Stylesheet classes
+        // Stylesheet classes (active mic/slider rules present, orphaned input-toggle rules removed)
         for (const cls of [
             '.nomon-island-capsule-slider',
             '.nomon-island-quick-side-btn',
             '.nomon-island-night-light-btn-active',
             '.nomon-island-mic-mute-btn-muted',
+        ]) {
+            assert(cssSrc.includes(cls), `stylesheet.css must define ${cls}`);
+        }
+        for (const orphanCls of [
             '.nomon-island-input-toggle-btn',
             '.nomon-island-input-toggle-btn-active',
             '.nomon-island-input-toggle-icon',
         ]) {
-            assert(cssSrc.includes(cls), `stylesheet.css must define ${cls}`);
+            assert(!cssSrc.includes(orphanCls), `stylesheet.css must not leave orphaned ${orphanCls} rule`);
         }
     });
 });
