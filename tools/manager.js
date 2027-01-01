@@ -52,6 +52,7 @@ import {
     removeInstalledExtensionDir,
 } from './manager/services/shellDbusService.js';
 import {SystemInfoService} from './manager/services/systemInfoService.js';
+import {TouchpadDiagnosticsService} from './manager/services/touchpadDiagnosticsService.js';
 import {NomonManagerWindow} from './manager/ui/managerWindow.js';
 
 export const COMMAND_TIMEOUT_MS = 60_000;
@@ -125,6 +126,7 @@ export class NomonManagerApp {
         packageUpdates = null,
         settingsBackup = null,
         systemInfo = null,
+        touchpadDiagnostics = null,
         themeConfigService = null,
         managerStateService = null,
         initialExtensionUuid = null,
@@ -150,6 +152,9 @@ export class NomonManagerApp {
         this._packageUpdates = packageUpdates ?? new PackageUpdateService();
         this._settingsBackup = settingsBackup ?? new SettingsBackupService();
         this._systemInfo = systemInfo ?? new SystemInfoService({shellService: this._shell});
+        this._touchpadDiagnostics = touchpadDiagnostics ?? new TouchpadDiagnosticsService({
+            rootDir: this._rootDir,
+        });
         this._themeConfigService = themeConfigService;
         this._managerState = managerStateService ?? new ManagerStateService();
         this._autoShowOnboarding = Boolean(autoShowOnboarding);
@@ -512,6 +517,14 @@ export class NomonManagerApp {
                 onCopySystemDiagnostics: () => {
                     this._handleCopySystemDiagnostics().catch(err =>
                         this._handleActionError('copy system diagnostics', err));
+                },
+                onRunTouchpadDiagnostics: cancellable =>
+                    this._handleRunTouchpadDiagnostics(cancellable),
+                onCopyText: (text, toastMessage = 'Copied to clipboard') => {
+                    const copied = this._window?.copyToClipboard?.(text);
+                    this._window?.showToast(
+                        copied ? toastMessage : 'Clipboard is unavailable'
+                    );
                 },
                 onApplyPreset: presetId => {
                     this._handleApplyPreset(presetId).catch(err =>
@@ -1948,6 +1961,16 @@ export class NomonManagerApp {
             this._commandScopes.delete(scope);
             scope.dispose();
         }
+    }
+
+    async _handleRunTouchpadDiagnostics(cancellable = null) {
+        if (this._tracker.disposed) {
+            throw new Gio.IOErrorEnum({
+                code: Gio.IOErrorEnum.CANCELLED,
+                message: 'Manager disposed',
+            });
+        }
+        return this._touchpadDiagnostics.diagnose({cancellable});
     }
 
     async _runCheck() {

@@ -136,6 +136,26 @@
     background-color: #78aeed;
 }
 
+.nomon-touchpad-fallback-banner {
+    spacing: 6px;
+    padding: 5px 9px;
+    margin-bottom: 8px;
+    border-radius: 10px;
+    background-color: rgba(246, 211, 45, 0.14);
+    border: 1px solid rgba(246, 211, 45, 0.34);
+}
+
+.nomon-touchpad-fallback-icon {
+    icon-size: 13px;
+    color: #f6d32d;
+}
+
+.nomon-touchpad-fallback-label {
+    font-size: 8pt;
+    font-weight: 500;
+    color: rgba(245, 245, 247, 0.92);
+}
+
 .nomon-touchpad-edge-fill {
     background-color: rgba(120, 174, 237, 0.24);
 }
