@@ -25,6 +25,115 @@ export const MAX_PINNED_IMAGES = 20;
 export const MAX_PINNED_IMAGE_BYTES = 64 * 1024 * 1024;
 export const MAX_MEMORY_IMAGE_BYTES = 32 * 1024 * 1024;
 
+export const DEFAULT_IMAGE_MIME = 'image/png';
+export const SUPPORTED_IMAGE_MIME_TYPES = Object.freeze([
+    'image/png',
+    'image/jpeg',
+    'image/webp',
+]);
+
+const IMAGE_MIME_TO_EXT = Object.freeze({
+    'image/png': '.png',
+    'image/jpeg': '.jpg',
+    'image/webp': '.webp',
+});
+
+const IMAGE_EXT_TO_MIME = Object.freeze({
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+});
+
+const SUPPORTED_IMAGE_EXTENSIONS = Object.freeze([
+    '.png',
+    '.jpg',
+    '.jpeg',
+    '.webp',
+]);
+
+/**
+ * Selects the highest-priority supported image MIME type advertised by the
+ * clipboard (`image/png` > `image/jpeg` > `image/webp`).
+ *
+ * @param {unknown} mimeTypes
+ * @returns {'image/png'|'image/jpeg'|'image/webp'|null}
+ */
+export function selectSupportedImageMime(mimeTypes) {
+    if (!Array.isArray(mimeTypes) || mimeTypes.length === 0)
+        return null;
+
+    const normalized = new Set();
+    for (const mime of mimeTypes) {
+        if (typeof mime !== 'string')
+            continue;
+        const clean = mime.trim().toLowerCase();
+        if (clean)
+            normalized.add(clean);
+    }
+
+    for (const candidate of SUPPORTED_IMAGE_MIME_TYPES) {
+        if (normalized.has(candidate))
+            return candidate;
+    }
+
+    return null;
+}
+
+/**
+ * Maps a supported image MIME type to its persisted file extension.
+ * Defaults to `.png` for unrecognized values.
+ *
+ * @param {unknown} mimeType
+ * @returns {'.png'|'.jpg'|'.webp'}
+ */
+export function getImageExtensionForMime(mimeType) {
+    if (typeof mimeType === 'string') {
+        const clean = mimeType.trim().toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(IMAGE_MIME_TO_EXT, clean))
+            return IMAGE_MIME_TO_EXT[clean];
+    }
+    return '.png';
+}
+
+/**
+ * Infers a supported image MIME type from an image filename extension
+ * (`.png`, `.jpg`, `.jpeg`, `.webp`), or returns null if unrecognized.
+ *
+ * @param {unknown} filename
+ * @returns {'image/png'|'image/jpeg'|'image/webp'|null}
+ */
+export function inferImageMimeFromFilename(filename) {
+    if (typeof filename !== 'string')
+        return null;
+
+    const lower = filename.trim().toLowerCase();
+    for (const ext of SUPPORTED_IMAGE_EXTENSIONS) {
+        if (lower.endsWith(ext))
+            return IMAGE_EXT_TO_MIME[ext];
+    }
+
+    return null;
+}
+
+/**
+ * Resolves a validated supported image MIME type from an explicit `imageMime`
+ * value, falling back to `imageFile` extension inference and finally
+ * `DEFAULT_IMAGE_MIME` (`image/png`) for legacy history entries.
+ *
+ * @param {unknown} imageMime
+ * @param {unknown} [imageFile]
+ * @returns {'image/png'|'image/jpeg'|'image/webp'}
+ */
+export function resolveImageMime(imageMime, imageFile = null) {
+    if (typeof imageMime === 'string') {
+        const clean = imageMime.trim().toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(IMAGE_MIME_TO_EXT, clean))
+            return clean;
+    }
+    return inferImageMimeFromFilename(imageFile) ?? DEFAULT_IMAGE_MIME;
+}
+
 function getItemImageBytesSize(item) {
     if (!item || !item.imageBytes)
         return 0;
@@ -765,8 +874,9 @@ export function resolveNextTabIndex(currentIndex, count, direction) {
 }
 
 /**
- * Identifies unreferenced `.png` files on disk that are no longer referenced
- * by any entry in `items`. Ignores non-PNG files and unsafe path tokens.
+ * Identifies unreferenced image files (`.png`, `.jpg`, `.jpeg`, `.webp`) on
+ * disk that are no longer referenced by any entry in `items`. Ignores
+ * non-image files and unsafe path tokens.
  *
  * @param {string[]} diskFilenames
  * @param {Array<object>} items
@@ -786,7 +896,7 @@ export function findOrphanImageFiles(diskFilenames = [], items = []) {
 
     const orphans = [];
     for (const name of diskFilenames) {
-        if (typeof name !== 'string' || !name.endsWith('.png'))
+        if (typeof name !== 'string' || !inferImageMimeFromFilename(name))
             continue;
         if (name.includes('/') || name.includes('..') || name.includes('\0'))
             continue;
@@ -910,6 +1020,16 @@ export function deserializeHistory(
                 .slice(0, MAX_DESERIALIZED_URIS)
             : [];
 
+        const imageFile = typeof entry.imageFile === 'string' &&
+            !entry.imageFile.includes('..') &&
+            !entry.imageFile.includes('/') &&
+            !entry.imageFile.includes('\0')
+            ? entry.imageFile
+            : null;
+        const imageMime = entry.kind === 'image'
+            ? resolveImageMime(entry.imageMime, imageFile)
+            : null;
+
         valid.push({
             id: entry.id,
             kind: entry.kind,
@@ -917,12 +1037,8 @@ export function deserializeHistory(
             preview,
             colorValue,
             host,
-            imageFile: typeof entry.imageFile === 'string' &&
-                !entry.imageFile.includes('..') &&
-                !entry.imageFile.includes('/') &&
-                !entry.imageFile.includes('\0')
-                ? entry.imageFile
-                : null,
+            imageFile,
+            imageMime,
             imageWidth: Number.isFinite(entry.imageWidth) ? entry.imageWidth : 0,
             imageHeight: Number.isFinite(entry.imageHeight) ? entry.imageHeight : 0,
             uris,

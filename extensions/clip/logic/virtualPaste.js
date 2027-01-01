@@ -1,20 +1,100 @@
 /**
  * extensions/clip/logic/virtualPaste.js
  *
- * Pure logic for layout-independent virtual paste chords (Linux evdev
- * physical keycodes), VirtualInputDevice lifecycle orchestration, and
- * user-facing auto-paste backend status formatting.
+ * Pure logic for layout-aware virtual paste chords (Linux evdev physical
+ * keycodes with keyval fallback for non-QWERTY Latin layouts),
+ * VirtualInputDevice lifecycle orchestration, and user-facing auto-paste
+ * backend status formatting.
  *
  * Zero GI / GNOME Shell imports so this module can be unit tested directly.
  */
 
 // Linux evdev keycodes (<linux/input-event-codes.h>) used with
 // Clutter.VirtualInputDevice.notify_key(timeUs, keycode, state).
-// Physical keycodes work regardless of active XKB layout (Cyrillic, Greek,
-// Arabic, Turkish, etc.), unlike layout-dependent notify_keyval(Clutter.KEY_v).
+// Physical keycodes work reliably for QWERTY and non-Latin layouts (Cyrillic,
+// Greek, Arabic, etc.), while non-QWERTY Latin layouts that relocate the 'v'
+// key (such as Turkish F, Dvorak, Workman, BÉPO, and Neo) use notify_keyval
+// for the 'v' key when available.
 export const EVDEV_KEY_LEFTCTRL = 29;
 export const EVDEV_KEY_LEFTSHIFT = 42;
 export const EVDEV_KEY_V = 47;
+
+const NON_LATIN_XKB_LAYOUTS = new Set([
+    'am',
+    'ara',
+    'bg',
+    'by',
+    'cn',
+    'ge',
+    'gr',
+    'il',
+    'in',
+    'ir',
+    'jp',
+    'kr',
+    'kz',
+    'mk',
+    'rs',
+    'ru',
+    'th',
+    'ua',
+]);
+
+const NON_QWERTY_LATIN_LAYOUT_NAMES = new Set([
+    'bepo',
+    'dvorak',
+    'neo',
+    'workman',
+]);
+
+/**
+ * Classifies whether an active GNOME Shell XKB input source identifier
+ * (e.g. `tr+f`, `us+dvorak`, `us+workman`, `fr+bepo`, `de+neo`) is a
+ * non-QWERTY Latin layout where physical evdev key 47 does not map to `v`.
+ *
+ * Returns `false` for QWERTY/QWERTZ/AZERTY, non-Latin scripts (Cyrillic,
+ * Greek, Arabic, etc.), and empty or unknown layout identifiers so those
+ * paths preserve physical `EVDEV_KEY_V` injection.
+ *
+ * @param {unknown} xkbId
+ * @returns {boolean}
+ */
+export function isNonQwertyLatinLayout(xkbId) {
+    if (typeof xkbId !== 'string')
+        return false;
+
+    const normalized = xkbId.trim().toLowerCase();
+    if (!normalized)
+        return false;
+
+    const plusIdx = normalized.indexOf('+');
+    const layout = plusIdx === -1 ? normalized : normalized.slice(0, plusIdx);
+    const variant = plusIdx === -1 ? '' : normalized.slice(plusIdx + 1);
+
+    if (NON_LATIN_XKB_LAYOUTS.has(layout))
+        return false;
+
+    if (NON_QWERTY_LATIN_LAYOUT_NAMES.has(layout))
+        return true;
+
+    if (layout === 'tr' && (variant === 'f' || variant.startsWith('f_') || variant.startsWith('f-')))
+        return true;
+
+    if (!variant)
+        return false;
+
+    if (variant.includes('dvorak') || variant.includes('workman') || variant.includes('bepo'))
+        return true;
+
+    if (variant === 'dvp' || /(?:^|[-_])dvp(?:$|[-_])/.test(variant))
+        return true;
+
+    if (variant === 'neo' || ((variant.startsWith('neo_') || variant.startsWith('neo-')) &&
+        !variant.includes('qwerty') && !variant.includes('qwertz')))
+        return true;
+
+    return false;
+}
 
 export const PASTE_DELAY_MS = 60;
 export const PASTE_STEP_INTERVAL_US = 5000;
@@ -26,16 +106,19 @@ export const DEFAULT_AUTO_PASTE_SUBTITLE =
 const MAX_ERROR_LENGTH = 200;
 
 /**
- * Builds an ordered sequence of physical evdev key press/release events for
- * `Ctrl+V` (or `Ctrl+Shift+V` when `useShift` is true).
+ * Builds an ordered sequence of key press/release events for `Ctrl+V` (or
+ * `Ctrl+Shift+V` when `useShift` is true). Modifiers always use physical evdev
+ * keycodes; when `useKeyval` is true and a valid `keyvalV` is supplied, the
+ * `v` press/release events emit `keyval` instead of physical `EVDEV_KEY_V`.
  *
  * @param {number} startTimeUs Monotonic timestamp in microseconds.
- * @param {{useShift?: boolean}} [options]
- * @returns {Array<{timeUs: number, keycode: number, pressed: boolean}>}
+ * @param {{useShift?: boolean, useKeyval?: boolean, keyvalV?: number|null}} [options]
+ * @returns {Array<{timeUs: number, keycode?: number, keyval?: number, pressed: boolean}>}
  */
-export function buildPasteKeySequence(startTimeUs, {useShift = false} = {}) {
+export function buildPasteKeySequence(startTimeUs, {useShift = false, useKeyval = false, keyvalV = null} = {}) {
     const t = Number.isFinite(startTimeUs) ? startTimeUs : 0;
     const step = PASTE_STEP_INTERVAL_US;
+    const emitKeyvalV = Boolean(useKeyval) && Number.isInteger(keyvalV) && keyvalV > 0;
     const events = [
         {timeUs: t, keycode: EVDEV_KEY_LEFTCTRL, pressed: true},
     ];
@@ -43,10 +126,17 @@ export function buildPasteKeySequence(startTimeUs, {useShift = false} = {}) {
     if (useShift)
         events.push({timeUs: t + step, keycode: EVDEV_KEY_LEFTSHIFT, pressed: true});
 
-    events.push(
-        {timeUs: t + step * 2, keycode: EVDEV_KEY_V, pressed: true},
-        {timeUs: t + step * 3, keycode: EVDEV_KEY_V, pressed: false}
-    );
+    if (emitKeyvalV) {
+        events.push(
+            {timeUs: t + step * 2, keyval: keyvalV, pressed: true},
+            {timeUs: t + step * 3, keyval: keyvalV, pressed: false}
+        );
+    } else {
+        events.push(
+            {timeUs: t + step * 2, keycode: EVDEV_KEY_V, pressed: true},
+            {timeUs: t + step * 3, keycode: EVDEV_KEY_V, pressed: false}
+        );
+    }
 
     if (useShift)
         events.push({timeUs: t + step * 4, keycode: EVDEV_KEY_LEFTSHIFT, pressed: false});
@@ -117,6 +207,8 @@ export class VirtualPasteController {
      * @param {() => object|null} deps.getSeat Returns Clutter.Seat or null
      * @param {() => number} deps.getMonotonicTimeUs Returns monotonic time in microseconds
      * @param {() => string} deps.getFocusWmClass Returns active window WM_CLASS
+     * @param {() => string} [deps.getActiveXkbLayout] Returns active XKB input source ID
+     * @param {number|null} [deps.keyvalV] Clutter.KEY_v keyval for non-QWERTY Latin layouts
      * @param {(obj: unknown) => boolean} [deps.isObjectDisposed] Checks GObject disposal state
      * @param {number} deps.keyDeviceType Clutter.InputDeviceType.KEYBOARD_DEVICE
      * @param {{PRESSED: number, RELEASED: number}} deps.keyStates Clutter.KeyState enum
@@ -130,6 +222,12 @@ export class VirtualPasteController {
         this._getSeat = deps.getSeat;
         this._getMonotonicTimeUs = deps.getMonotonicTimeUs;
         this._getFocusWmClass = deps.getFocusWmClass;
+        this._getActiveXkbLayout = typeof deps.getActiveXkbLayout === 'function'
+            ? deps.getActiveXkbLayout
+            : (() => '');
+        this._keyvalV = Number.isInteger(deps.keyvalV) && deps.keyvalV > 0
+            ? deps.keyvalV
+            : null;
         this._isObjectDisposed = deps.isObjectDisposed ?? (() => false);
         this._keyDeviceType = deps.keyDeviceType;
         this._keyStates = deps.keyStates;
@@ -265,14 +363,30 @@ export class VirtualPasteController {
 
             const wmClass = this._getFocusWmClass() ?? '';
             const useShift = this._isTerminalWmClass(wmClass);
-            const sequence = buildPasteKeySequence(this._getMonotonicTimeUs(), {useShift});
+            let activeXkbLayout = '';
+            try {
+                activeXkbLayout = this._getActiveXkbLayout() ?? '';
+            } catch {
+                activeXkbLayout = '';
+            }
+            const useKeyval = isNonQwertyLatinLayout(activeXkbLayout) &&
+                this._keyvalV !== null &&
+                typeof device.notify_keyval === 'function';
+            const sequence = buildPasteKeySequence(this._getMonotonicTimeUs(), {
+                useShift,
+                useKeyval,
+                keyvalV: this._keyvalV,
+            });
 
             try {
                 for (const event of sequence) {
                     const state = event.pressed
                         ? this._keyStates.PRESSED
                         : this._keyStates.RELEASED;
-                    device.notify_key(event.timeUs, event.keycode, state);
+                    if (event.keyval !== undefined)
+                        device.notify_keyval(event.timeUs, event.keyval, state);
+                    else
+                        device.notify_key(event.timeUs, event.keycode, state);
                 }
                 this._clearError();
             } catch (err) {
