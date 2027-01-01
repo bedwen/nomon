@@ -15,9 +15,11 @@ import {
     writeTextFile,
 } from '../../../shared/async.js';
 import {
-    deserializeCustomTags,
+    deserializeTagStoreState,
     normalizeCustomTags,
+    normalizeTagStoreState,
     serializeCustomTags,
+    serializeTagStoreState,
 } from '../logic/focusTagLogic.js';
 
 const OWNER_DIR_MODE = 0o700;
@@ -52,21 +54,50 @@ export class FocusTagStoreService {
         }
     }
 
-    async loadTags(cancellable = null) {
+    async loadTagState(cancellable = null) {
         if (this._disposed)
-            return [];
+            return {tags: [], hiddenTags: []};
         try {
             const dirSafe = await isRealDirectoryAsync(this._baseDir, cancellable);
             if (!dirSafe || cancellable?.is_cancelled())
-                return [];
+                return {tags: [], hiddenTags: []};
             const raw = await readTextFile(this._tagsPath, cancellable, {
                 maxBytes: MAX_TAGS_FILE_BYTES,
                 noFollowSymlinks: true,
             });
-            return deserializeCustomTags(raw);
+            return deserializeTagStoreState(raw);
         } catch {
-            return [];
+            return {tags: [], hiddenTags: []};
         }
+    }
+
+    async loadTags(cancellable = null) {
+        const state = await this.loadTagState(cancellable);
+        return state.tags;
+    }
+
+    saveTagState(rawState = {}) {
+        if (this._disposed)
+            return Promise.resolve({tags: [], hiddenTags: []});
+
+        const normalized = normalizeTagStoreState(rawState);
+        let saved = normalized;
+
+        this._queue = this._queue.then(async () => {
+            if (this._disposed)
+                return;
+            try {
+                await this._ensureDir();
+                await writeTextFile(this._tagsPath, serializeTagStoreState(normalized), {
+                    privateOnly: true,
+                });
+                saved = normalized;
+            } catch (err) {
+                console.error('[Nomon Focus App] Failed to save tag state:', err);
+            }
+        });
+
+        return this._queue.then(() => saved);
     }
 
     saveTags(tags) {

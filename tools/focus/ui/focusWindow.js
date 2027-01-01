@@ -46,7 +46,10 @@ import {
 import {
     DEFAULT_FOCUS_TAGS,
     isDefaultFocusTag,
+    mergeSessionTags,
     normalizeCustomTags,
+    normalizeHiddenTags,
+    normalizeTagStoreState,
 } from '../logic/focusTagLogic.js';
 import {FocusSetupDialog} from './focusSetupDialog.js';
 import {HeatmapWidget} from './heatmapWidget.js';
@@ -103,6 +106,7 @@ export class NomonFocusWindow {
         this._chartGranularity = 'daily';
         this._phaseButtons = new Map();
         this._tags = [...QUICK_TAGS];
+        this._hiddenTags = [];
         this._selectedTag = QUICK_TAGS[0];
         this._presetButtons = new Map();
         this._presetSelectionSeq = 0;
@@ -128,6 +132,8 @@ export class NomonFocusWindow {
         this._heatmap12wBtn = null;
         this._soundEnabled = false;
         this._setupDialog = null;
+        this._closeConfirmDialog = null;
+        this._mainMenuBtn = null;
         this._dailyGoalSessions = DEFAULT_DAILY_GOAL_SESSIONS;
         this._todaySessions = 0;
         this._syncingDailyGoalSpin = false;
@@ -221,6 +227,7 @@ export class NomonFocusWindow {
             menu_model: appMenu,
         });
         menuBtn.update_property([Gtk.AccessibleProperty.LABEL], ['Main menu']);
+        this._mainMenuBtn = menuBtn;
         headerBar.pack_end(menuBtn);
 
         toolbarView.add_top_bar(headerBar);
@@ -485,8 +492,104 @@ export class NomonFocusWindow {
         this._customDurationPopover?.popdown();
     }
 
+    isMainMenuOpen() {
+        return Boolean(
+            this._mainMenuBtn?.get_popover?.()?.get_visible?.() ||
+            this._mainMenuBtn?.get_active?.()
+        );
+    }
+
+    dismissMainMenu() {
+        this._mainMenuBtn?.popdown?.();
+    }
+
+    _findOpenPopover(widget) {
+        if (!widget)
+            return null;
+        let child = widget.get_first_child?.();
+        while (child) {
+            if (child instanceof Gtk.Popover && child.get_visible?.())
+                return child;
+            const nested = this._findOpenPopover(child);
+            if (nested)
+                return nested;
+            child = child.get_next_sibling?.();
+        }
+        return null;
+    }
+
+    isDropdownOpen() {
+        return Boolean(this._findOpenPopover(this._statsTagFilterDropDown));
+    }
+
+    dismissDropdown() {
+        this._findOpenPopover(this._statsTagFilterDropDown)?.popdown?.();
+    }
+
+    isPrayerSuggestionVisible() {
+        return Boolean(this._prayerBannerBox?.get_visible?.());
+    }
+
     isSetupDialogOpen() {
         return Boolean(this._setupDialog?.isOpen);
+    }
+
+    isCloseConfirmOpen() {
+        return Boolean(this._closeConfirmDialog);
+    }
+
+    presentCloseConfirmDialog({onConfirm = null, onCancel = null} = {}) {
+        if (this._closeConfirmDialog || this._tracker?.disposed)
+            return;
+
+        if (typeof Adw.AlertDialog !== 'function') {
+            onConfirm?.();
+            return;
+        }
+
+        const dialog = new Adw.AlertDialog({
+            heading: 'Active Timer Running',
+            body: 'Closing Nomon Focus will stop your local timer session. Close anyway?',
+            default_response: 'cancel',
+            close_response: 'cancel',
+        });
+        dialog.add_response('cancel', 'Keep Running');
+        dialog.add_response('close', 'Close Window');
+        if (Adw.ResponseAppearance?.DESTRUCTIVE !== undefined)
+            dialog.set_response_appearance('close', Adw.ResponseAppearance.DESTRUCTIVE);
+
+        this._closeConfirmDialog = dialog;
+        let responseId = 0;
+        let closedId = 0;
+        let resolved = false;
+        const finish = confirmed => {
+            if (resolved)
+                return;
+            resolved = true;
+            if (this._closeConfirmDialog === dialog)
+                this._closeConfirmDialog = null;
+            if (responseId) {
+                this._tracker?.disconnect?.(dialog, responseId);
+                responseId = 0;
+            }
+            if (closedId) {
+                this._tracker?.disconnect?.(dialog, closedId);
+                closedId = 0;
+            }
+            if (confirmed)
+                onConfirm?.();
+            else
+                onCancel?.();
+        };
+
+        responseId = this._tracker.connect(dialog, 'response', (_dlg, response) => {
+            finish(response === 'close');
+        });
+        closedId = this._tracker.connect(dialog, 'closed', () => {
+            finish(false);
+        });
+
+        dialog.present(this._window);
     }
 
     presentSetupDialog({
@@ -523,6 +626,26 @@ export class NomonFocusWindow {
             focus instanceof Gtk.Text ||
             focus instanceof Gtk.SpinButton ||
             typeof focus.get_editable === 'function';
+    }
+
+    isInteractiveControlFocused() {
+        if (this.isTextInputFocused())
+            return true;
+        let widget = this._window?.get_focus?.();
+        while (widget) {
+            if (
+                widget instanceof Gtk.Button ||
+                widget instanceof Gtk.MenuButton ||
+                widget instanceof Gtk.DropDown ||
+                widget instanceof Gtk.ToggleButton ||
+                widget instanceof Gtk.Switch ||
+                widget instanceof Gtk.CheckButton
+            ) {
+                return true;
+            }
+            widget = widget.get_parent?.();
+        }
+        return false;
     }
 
     showToast(message) {
@@ -1482,6 +1605,10 @@ export class NomonFocusWindow {
         const resolved = existing || clean;
         if (!existing)
             this._tags.push(resolved);
+        if (emit && !this._isDefaultTag(resolved)) {
+            const needle = resolved.toLowerCase();
+            this._hiddenTags = this._hiddenTags.filter(item => item.toLowerCase() !== needle);
+        }
         this._selectedTag = resolved;
         if (this._tagMenuLabel)
             this._tagMenuLabel.set_label(resolved);
@@ -1494,15 +1621,53 @@ export class NomonFocusWindow {
         return normalizeCustomTags(this._tags);
     }
 
+    getHiddenTags() {
+        return normalizeHiddenTags(this._hiddenTags);
+    }
+
+    getTagStoreState() {
+        return normalizeTagStoreState({
+            tags: this.getCustomTags(),
+            hiddenTags: this.getHiddenTags(),
+        });
+    }
+
     setCustomTags(tags) {
-        const customTags = normalizeCustomTags(tags);
+        this.setTagState({tags, hiddenTags: this._hiddenTags});
+    }
+
+    setTagState({tags = [], hiddenTags = []} = {}) {
+        const normalized = normalizeTagStoreState({tags, hiddenTags});
+        this._hiddenTags = normalized.hiddenTags;
+        const hiddenKeys = new Set(this._hiddenTags.map(tag => tag.toLowerCase()));
+
         let changed = false;
-        for (const tag of customTags) {
+        const filtered = this._tags.filter(tag => {
+            if (this._isDefaultTag(tag))
+                return true;
+            if (hiddenKeys.has(tag.toLowerCase())) {
+                changed = true;
+                return false;
+            }
+            return true;
+        });
+        if (changed)
+            this._tags = filtered;
+
+        for (const tag of normalized.tags) {
             if (!this._findExistingTag(tag)) {
                 this._tags.push(tag);
                 changed = true;
             }
         }
+
+        if (hiddenKeys.has(this._selectedTag.toLowerCase()) && !this._isDefaultTag(this._selectedTag)) {
+            this._selectedTag = QUICK_TAGS[0];
+            if (this._tagMenuLabel)
+                this._tagMenuLabel.set_label(this._selectedTag);
+            changed = true;
+        }
+
         if (changed) {
             this._rebuildTagMenu();
             this._syncTagFilterDropdown();
@@ -1514,11 +1679,15 @@ export class NomonFocusWindow {
         if (!raw)
             return;
         const hadTag = Boolean(this._findExistingTag(raw));
+        const needle = raw.toLowerCase();
+        const wasHidden = this._hiddenTags.some(item => item.toLowerCase() === needle);
+        if (wasHidden)
+            this._hiddenTags = this._hiddenTags.filter(item => item.toLowerCase() !== needle);
         this._newTagEntry.set_text('');
         this._selectTag(raw, true);
-        if (!hadTag) {
+        if (!hadTag || wasHidden) {
             this._syncTagFilterDropdown();
-            this._callbacks.onTagsChanged?.(this.getCustomTags());
+            this._callbacks.onTagsChanged?.(this.getCustomTags(), this.getHiddenTags());
         }
         this._tagPopover?.popdown();
     }
@@ -1532,6 +1701,8 @@ export class NomonFocusWindow {
             return;
         const needle = tag.toLowerCase();
         this._tags = this._tags.filter(item => item.toLowerCase() !== needle);
+        if (!this._hiddenTags.some(item => item.toLowerCase() === needle))
+            this._hiddenTags.push(tag);
         if (this._selectedTag.toLowerCase() === needle) {
             this._selectedTag = QUICK_TAGS[0];
             if (this._tagMenuLabel)
@@ -1541,7 +1712,7 @@ export class NomonFocusWindow {
         this._rebuildTagMenu();
         this._syncTagFilterDropdown();
         this._callbacks.onTagRemoved?.(tag);
-        this._callbacks.onTagsChanged?.(this.getCustomTags());
+        this._callbacks.onTagsChanged?.(this.getCustomTags(), this.getHiddenTags());
     }
 
     _rebuildQuickTagPills() {
@@ -1975,15 +2146,15 @@ export class NomonFocusWindow {
 
         this._syncDailyGoalUi();
 
-        let tagsChanged = false;
-        for (const entry of stats.tagBreakdown) {
-            if (entry?.tag && !this._findExistingTag(entry.tag)) {
-                this._tags.push(entry.tag);
-                tagsChanged = true;
-            }
-        }
-        if (tagsChanged)
+        const merged = mergeSessionTags(
+            this._tags,
+            stats.tagBreakdown.map(entry => entry?.tag),
+            this._hiddenTags
+        );
+        if (merged.changed) {
+            this._tags = merged.tags;
             this._rebuildTagMenu();
+        }
 
         this._syncTagFilterDropdown(stats.tagBreakdown.map(entry => entry.tag));
         this._refreshHeatmapAndChart();

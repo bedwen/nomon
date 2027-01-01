@@ -10,11 +10,13 @@ import GLib from 'gi://GLib';
 import {
     DEFAULT_EXTEND_SEC,
     FOCUS_STATUS,
+    FOCUS_TIMER_SETTINGS_KEYS,
     advanceTimerState,
     applyConfigToTimerState,
     createInitialTimerState,
     extendTimerState,
     pauseTimerState,
+    readFocusTimerConfig,
     setPhaseState,
     setTagState,
     skipPhaseState,
@@ -24,13 +26,7 @@ import {
 import {serializeTimerState} from '../logic/focusValidationLogic.js';
 
 const WATCHED_KEYS = [
-    'focus-duration-min',
-    'short-break-min',
-    'long-break-min',
-    'sessions-before-long-break',
-    'auto-start-breaks',
-    'auto-start-focus',
-    'default-tag',
+    ...FOCUS_TIMER_SETTINGS_KEYS,
     'display-mode',
     'auto-dnd',
     'sound-enabled',
@@ -80,15 +76,7 @@ export class FocusTimerService {
     }
 
     _refreshSettingsCache() {
-        this._cachedConfig = {
-            focusDurationMin: this._settings.get_int('focus-duration-min'),
-            shortBreakMin: this._settings.get_int('short-break-min'),
-            longBreakMin: this._settings.get_int('long-break-min'),
-            sessionsBeforeLongBreak: this._settings.get_int('sessions-before-long-break'),
-            autoStartBreaks: this._settings.get_boolean('auto-start-breaks'),
-            autoStartFocus: this._settings.get_boolean('auto-start-focus'),
-            defaultTag: this._settings.get_string('default-tag'),
-        };
+        this._cachedConfig = readFocusTimerConfig(this._settings);
         this._cachedDisplayMode = this._settings.get_string('display-mode');
         this._cachedAutoDnd = this._settings.get_boolean('auto-dnd');
         this._cachedSoundEnabled = this._settings.get_boolean('sound-enabled');
@@ -233,9 +221,14 @@ export class FocusTimerService {
     skip() {
         if (this._disposed)
             return false;
-        this._stopTicker();
         const {state} = skipPhaseState(this._state, this._cachedConfig);
         this._state = state;
+        if (this._state.status === FOCUS_STATUS.RUNNING) {
+            this._stopTicker();
+            this._startTicker();
+        } else {
+            this._stopTicker();
+        }
         this._emitState();
         return true;
     }

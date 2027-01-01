@@ -297,7 +297,7 @@ export default class NomonFocusExtension extends Extension {
         breakAlertService = new FocusBreakAlertService(this._tracker, this._settings, {
             onStartBreak: () => timerService.start(),
             onPauseBreak: () => timerService.pause(),
-            onSkipBreak: () => timerService.skip(),
+            onSkipBreak: () => timerService.setPhase(FOCUS_PHASES.FOCUS),
             onPresentationChanged: presentation => {
                 if (presentation.visible && presentation.mode === BREAK_ALERT_MODES.OVERLAY) {
                     breakBannerView.hide({immediate: true});

@@ -13,8 +13,10 @@ import {
     DEFAULT_FOCUS_CONFIG,
     FOCUS_STATUS,
     advanceTimerState,
+    applyConfigToTimerState,
     createInitialTimerState,
     extendTimerState,
+    normalizeFocusConfig,
     pauseTimerState,
     setPhaseState,
     setTagState,
@@ -31,7 +33,7 @@ export class LocalFocusTimerService {
         onPhaseFinished = null,
     } = {}) {
         this._tracker = tracker;
-        this._config = {...DEFAULT_FOCUS_CONFIG, ...config};
+        this._config = normalizeFocusConfig({...DEFAULT_FOCUS_CONFIG, ...config});
         this._onStateChanged = onStateChanged;
         this._onSessionCompleted = onSessionCompleted;
         this._onPhaseFinished = onPhaseFinished;
@@ -60,9 +62,8 @@ export class LocalFocusTimerService {
     updateConfig(config = {}) {
         if (this._disposed)
             return false;
-        this._config = {...this._config, ...config};
-        if (this._state.status === FOCUS_STATUS.IDLE)
-            this._state = setPhaseState(this._state, this._state.phase, this._config);
+        this._config = normalizeFocusConfig({...this._config, ...config});
+        this._state = applyConfigToTimerState(this._state, this._config);
         this._emitState();
         return true;
     }
@@ -168,8 +169,13 @@ export class LocalFocusTimerService {
     skip() {
         if (this._disposed)
             return false;
-        this._stopTicker();
         this._state = skipPhaseState(this._state, this._config).state;
+        if (this._state.status === FOCUS_STATUS.RUNNING) {
+            this._stopTicker();
+            this._startTicker();
+        } else {
+            this._stopTicker();
+        }
         this._emitState();
         return true;
     }

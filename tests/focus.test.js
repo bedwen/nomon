@@ -51,10 +51,18 @@ import {
 import {
     DEFAULT_FOCUS_TAGS,
     deserializeCustomTags,
+    deserializeTagStoreState,
     isDefaultFocusTag,
+    mergeSessionTags,
     normalizeCustomTags,
     serializeCustomTags,
+    serializeTagStoreState,
 } from '../tools/focus/logic/focusTagLogic.js';
+import {
+    SHORTCUT_ACTIONS,
+    resolveFocusShortcutAction,
+    shouldConfirmWindowClose,
+} from '../tools/focus/logic/focusShortcutLogic.js';
 import {FocusTagStoreService} from '../tools/focus/services/focusTagStoreService.js';
 import {
     CUSTOM_DURATION_PRESET_ID,
@@ -3305,5 +3313,209 @@ export function notify(title, body) {
         assert(setupSrc.includes('shouldShowShellSetupControls('), 'focusSetupDialog.js must hide Shell-only controls when disconnected');
         assert(extSrc.includes('suppressNotification'), 'extension.js must pass suppressNotification to feedbackService');
         assert(extSrc.includes('notifyAppUnavailable()'), 'extension.js must notify when nomon-focus fails to launch');
+    });
+
+    test('resolveFocusShortcutAction and shouldConfirmWindowClose guard Escape, Space, and active local close', () => {
+        // Bare Escape dismisses overlays in strict priority order
+        assertDeepEqual(
+            resolveFocusShortcutAction({
+                key: 'escape',
+                durationPopoverOpen: true,
+                tagPopoverOpen: true,
+                mainMenuOpen: true,
+                dropdownOpen: true,
+                suggestionVisible: true,
+                activeTab: 'stats',
+            }),
+            {action: SHORTCUT_ACTIONS.DISMISS_DURATION_POPOVER, handled: true}
+        );
+        assertDeepEqual(
+            resolveFocusShortcutAction({
+                key: 'escape',
+                tagPopoverOpen: true,
+                mainMenuOpen: true,
+            }),
+            {action: SHORTCUT_ACTIONS.DISMISS_TAG_POPOVER, handled: true}
+        );
+        assertDeepEqual(
+            resolveFocusShortcutAction({
+                key: 'escape',
+                mainMenuOpen: true,
+                dropdownOpen: true,
+            }),
+            {action: SHORTCUT_ACTIONS.DISMISS_MAIN_MENU, handled: true}
+        );
+        assertDeepEqual(
+            resolveFocusShortcutAction({
+                key: 'escape',
+                dropdownOpen: true,
+                suggestionVisible: true,
+            }),
+            {action: SHORTCUT_ACTIONS.DISMISS_DROPDOWN, handled: true}
+        );
+        assertDeepEqual(
+            resolveFocusShortcutAction({
+                key: 'escape',
+                suggestionVisible: true,
+                activeTab: 'stats',
+            }),
+            {action: SHORTCUT_ACTIONS.DISMISS_SUGGESTION, handled: true}
+        );
+        assertDeepEqual(
+            resolveFocusShortcutAction({
+                key: 'escape',
+                activeTab: 'stats',
+            }),
+            {action: SHORTCUT_ACTIONS.SWITCH_TO_TIMER_TAB, handled: true}
+        );
+
+        // Bare Escape with nothing open on Timer tab never closes window (running, paused, or idle)
+        for (const status of [FOCUS_STATUS.RUNNING, FOCUS_STATUS.PAUSED, FOCUS_STATUS.IDLE]) {
+            assertDeepEqual(
+                resolveFocusShortcutAction({key: 'escape', activeTab: 'timer', timerStatus: status}),
+                {action: SHORTCUT_ACTIONS.NONE, handled: false}
+            );
+        }
+
+        // Bare Space only toggles timer on Timer tab when no popover/menu/dropdown is open and focus is not interactive
+        assertDeepEqual(
+            resolveFocusShortcutAction({key: 'space', activeTab: 'timer', interactiveControlFocused: false}),
+            {action: SHORTCUT_ACTIONS.TOGGLE_TIMER, handled: true}
+        );
+        assertDeepEqual(
+            resolveFocusShortcutAction({key: 'space', activeTab: 'stats', interactiveControlFocused: false}),
+            {action: SHORTCUT_ACTIONS.NONE, handled: false}
+        );
+        assertDeepEqual(
+            resolveFocusShortcutAction({key: 'space', activeTab: 'timer', interactiveControlFocused: true}),
+            {action: SHORTCUT_ACTIONS.NONE, handled: false}
+        );
+        assertDeepEqual(
+            resolveFocusShortcutAction({key: 'space', activeTab: 'timer', mainMenuOpen: true}),
+            {action: SHORTCUT_ACTIONS.NONE, handled: false}
+        );
+        assertDeepEqual(
+            resolveFocusShortcutAction({key: 'space', activeTab: 'timer', dropdownOpen: true}),
+            {action: SHORTCUT_ACTIONS.NONE, handled: false}
+        );
+        assertDeepEqual(
+            resolveFocusShortcutAction({key: 'space', activeTab: 'timer', hasModifiers: true}),
+            {action: SHORTCUT_ACTIONS.NONE, handled: false}
+        );
+        assertDeepEqual(
+            resolveFocusShortcutAction({key: 'escape', setupDialogOpen: true, tagPopoverOpen: true}),
+            {action: SHORTCUT_ACTIONS.NONE, handled: false}
+        );
+        assertDeepEqual(
+            resolveFocusShortcutAction({key: 'escape', closeConfirmOpen: true, tagPopoverOpen: true}),
+            {action: SHORTCUT_ACTIONS.NONE, handled: false}
+        );
+
+        // Close confirmation only when local timer is running or paused and not backed by Shell D-Bus
+        assertEqual(shouldConfirmWindowClose({usingDbus: false, timerStatus: FOCUS_STATUS.RUNNING}), true);
+        assertEqual(shouldConfirmWindowClose({usingDbus: false, timerStatus: FOCUS_STATUS.PAUSED}), true);
+        assertEqual(shouldConfirmWindowClose({usingDbus: false, timerStatus: FOCUS_STATUS.IDLE}), false);
+        assertEqual(shouldConfirmWindowClose({usingDbus: true, timerStatus: FOCUS_STATUS.RUNNING}), false);
+        assertEqual(shouldConfirmWindowClose({usingDbus: true, timerStatus: FOCUS_STATUS.PAUSED}), false);
+    });
+
+    test('focusTagLogic and FocusTagStoreService persist hidden legacy tags and prevent reappearance on updateSessions', async () => {
+        const serialized = serializeTagStoreState({
+            tags: ['Project A', 'Deep Work', 'Project B'],
+            hiddenTags: ['Old Legacy', 'project a', 'Coding', 'old legacy'],
+        });
+        const parsed = deserializeTagStoreState(serialized);
+        assertDeepEqual(parsed, {
+            tags: ['Project A', 'Project B'],
+            hiddenTags: ['Old Legacy'],
+        });
+        assertDeepEqual(deserializeCustomTags(serialized), ['Project A', 'Project B']);
+
+        // mergeSessionTags ignores hidden legacy tags case-insensitively and adds unseen tags
+        const merged = mergeSessionTags(
+            [...DEFAULT_FOCUS_TAGS, 'Project A'],
+            ['Old Legacy', 'old legacy', 'New Session Tag', 'Project A'],
+            ['Old Legacy']
+        );
+        assertEqual(merged.changed, true);
+        assert(merged.tags.includes('New Session Tag'));
+        assert(!merged.tags.includes('Old Legacy'));
+
+        const noChange = mergeSessionTags(
+            [...DEFAULT_FOCUS_TAGS],
+            ['Old Legacy'],
+            ['old legacy']
+        );
+        assertEqual(noChange.changed, false);
+        assertDeepEqual(noChange.tags, [...DEFAULT_FOCUS_TAGS]);
+
+        // FocusTagStoreService round-trips tags + hiddenTags with 0o700 dir and 0o600 file
+        const tmpRoot = GLib.dir_make_tmp('nomon-focus-tagstate-XXXXXX');
+        const storeDir = GLib.build_filenamev([tmpRoot, 'nomon-focus']);
+        const tracker = new ResourceTracker();
+        try {
+            const store = new FocusTagStoreService(tracker, {baseDir: storeDir});
+            const saved = await store.saveTagState({
+                tags: ['Architecture', 'Deep Work'],
+                hiddenTags: ['Legacy Sprint'],
+            });
+            assertDeepEqual(saved, {
+                tags: ['Architecture'],
+                hiddenTags: ['Legacy Sprint'],
+            });
+            const reloaded = await store.loadTagState();
+            assertDeepEqual(reloaded, {
+                tags: ['Architecture'],
+                hiddenTags: ['Legacy Sprint'],
+            });
+        } finally {
+            tracker.dispose();
+            try {
+                for (const rel of ['nomon-focus/tags.json', 'nomon-focus']) {
+                    const f = Gio.File.new_for_path(GLib.build_filenamev([tmpRoot, rel]));
+                    if (f.query_exists(null))
+                        f.delete(null);
+                }
+                Gio.File.new_for_path(tmpRoot).delete(null);
+            } catch {
+                // Best-effort temp cleanup
+            }
+        }
+    });
+
+    test('Part A & Part B wiring contracts hold across extension and standalone Focus app', async () => {
+        const [timerSvcSrc, extSrc, appSrc, winSrc, shortcutLogicSrc] = await Promise.all([
+            readTextFile('extensions/focus/services/focusTimerService.js'),
+            readTextFile('extensions/focus/extension.js'),
+            readTextFile('tools/focus.js'),
+            readTextFile('tools/focus/ui/focusWindow.js'),
+            readTextFile('tools/focus/logic/focusShortcutLogic.js'),
+        ]);
+
+        assert(!shortcutLogicSrc.includes('gi://'), 'focusShortcutLogic.js must have zero gi:// imports');
+        assert(timerSvcSrc.includes('FOCUS_TIMER_SETTINGS_KEYS'), 'FocusTimerService must use FOCUS_TIMER_SETTINGS_KEYS');
+        assert(timerSvcSrc.includes('readFocusTimerConfig('), 'FocusTimerService must use shared readFocusTimerConfig');
+        assert(extSrc.includes('onSkipBreak: () => timerService.setPhase(FOCUS_PHASES.FOCUS)'),
+            'extension.js break alert skipBreak must switch cleanly to FOCUS without auto-start conflicts');
+
+        assert(appSrc.includes('FOCUS_TIMER_SETTINGS_KEYS'), 'tools/focus.js must watch all 7 timer GSettings keys');
+        assert(appSrc.includes('readFocusTimerConfig('), 'tools/focus.js must use shared readFocusTimerConfig');
+        assert(appSrc.includes('resolveFocusShortcutAction('), 'tools/focus.js must use pure shortcut decision helper');
+        assert(appSrc.includes("close-request"), 'tools/focus.js must handle close-request confirmation');
+        assert(appSrc.includes('shouldConfirmWindowClose('), 'tools/focus.js must check shouldConfirmWindowClose');
+        assert(appSrc.includes('_persistTagState('), 'tools/focus.js must persist tags on set/remove/change');
+
+        for (const widgetClass of [
+            'Gtk.Button',
+            'Gtk.MenuButton',
+            'Gtk.DropDown',
+            'Gtk.ToggleButton',
+            'Gtk.Switch',
+            'Gtk.CheckButton',
+        ]) {
+            assert(winSrc.includes(widgetClass), `focusWindow.js must guard ${widgetClass} for bare Space`);
+        }
+        assert(winSrc.includes('Adw.AlertDialog'), 'focusWindow.js must use Adw.AlertDialog for close confirmation');
+        assert(winSrc.includes('mergeSessionTags('), 'focusWindow.js updateSessions must use mergeSessionTags');
     });
 });
