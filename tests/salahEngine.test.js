@@ -53,6 +53,17 @@ import {
     FIVE_SALAH,
     evaluateSalahReminders,
 } from '../shared/salah/salahReminderLogic.js';
+import {
+    TIMETABLE_COLUMNS,
+    buildMonthlyTimetable,
+    escapeCsvCell,
+    escapeIcsText,
+    foldIcsLine,
+    getDaysInMonth,
+    neutralizeCsvFormula,
+    serializeTimetableCsv,
+    serializeTimetableIcs,
+} from '../shared/salah/timetableExportLogic.js';
 
 function assertOrdered(times, label) {
     for (const name of SALAH_NAMES) {
@@ -1406,5 +1417,238 @@ describe('Salah Extension: Adaptive Refresh Timer & Deduplicated Emissions', () 
         assertEqual(repeat, false, 'Adaptive timer callback must return false (one-shot)');
         assertEqual(emittedStates.length, 2, 'Advancing past the minute boundary must emit updated state');
         assert(scheduledTimers.length > 2, 'One-shot callback must schedule the next adaptive timer');
+    });
+});
+
+describe('Salah Extension: Monthly Timetable & Offline ICS/CSV Export', () => {
+    const baseCalcConfig = {
+        latitude: 51.5074,
+        longitude: -0.1278,
+        elevationMeters: 0,
+        method: 'MWL',
+        madhab: 'STANDARD',
+        highLatitudeRule: HIGH_LATITUDE_RULE.AUTO,
+        rounding: ROUNDING.NEAREST,
+        adjustments: {fajr: 0, sunrise: 0, dhuhr: 0, asr: 0, maghrib: 0, isha: 0},
+    };
+
+    test('buildMonthlyTimetable handles 28, 29 (leap year), 30, and 31-day months accurately', () => {
+        const cases = [
+            {year: 2025, month: 2, expectedDays: 28, label: 'Feb 2025 (non-leap)'},
+            {year: 2024, month: 2, expectedDays: 29, label: 'Feb 2024 (leap)'},
+            {year: 2028, month: 2, expectedDays: 29, label: 'Feb 2028 (leap)'},
+            {year: 2026, month: 4, expectedDays: 30, label: 'Apr 2026 (30 days)'},
+            {year: 2026, month: 12, expectedDays: 31, label: 'Dec 2026 (31 days)'},
+        ];
+
+        for (const c of cases) {
+            assertEqual(getDaysInMonth(c.year, c.month), c.expectedDays, `getDaysInMonth ${c.label}`);
+            const rows = buildMonthlyTimetable({
+                year: c.year,
+                month: c.month,
+                calcConfig: baseCalcConfig,
+                clockFormat: '24h',
+                getTimezoneOffsetMinutes: () => 0,
+            });
+            assertEqual(rows.length, c.expectedDays, `row count for ${c.label}`);
+            assertEqual(rows[0].day, 1);
+            assertEqual(rows[rows.length - 1].day, c.expectedDays);
+            const mm = String(c.month).padStart(2, '0');
+            assertEqual(rows[0].isoDate, `${c.year}-${mm}-01`);
+            assertEqual(rows[rows.length - 1].isoDate, `${c.year}-${mm}-${String(c.expectedDays).padStart(2, '0')}`);
+
+            for (const row of rows) {
+                assert(row.gregorianDate.length > 0, 'gregorianDate must be populated');
+                assert(row.hijriDate.endsWith('AH'), `hijriDate must end with AH: ${row.hijriDate}`);
+                assertOrdered(row.timestamps, `${c.label} day ${row.day}`);
+                for (const id of SALAH_NAMES)
+                    assert(/^\d{2}:\d{2}$/.test(row.times[id]), `Expected HH:MM for ${id}, got ${row.times[id]}`);
+            }
+        }
+    });
+
+    test('buildMonthlyTimetable supports high-latitude, polar configs, 12h clock format, and Hijri adjustment', () => {
+        const polarRows = buildMonthlyTimetable({
+            year: 2026,
+            month: 6,
+            calcConfig: {
+                ...baseCalcConfig,
+                latitude: 69.6492,
+                longitude: 18.9553,
+                highLatitudeRule: HIGH_LATITUDE_RULE.SEVENTH_OF_THE_NIGHT,
+            },
+            clockFormat: '12h',
+            hijriAdjustment: 1,
+            getTimezoneOffsetMinutes: () => 120,
+        });
+
+        assertEqual(polarRows.length, 30, 'June 2026 must have 30 rows');
+        for (const row of polarRows) {
+            assertOrdered(row.timestamps, `polar June day ${row.day}`);
+            assertEqual(row.meta.polarFallbackApplied, true, 'Polar fallback should apply in Tromso June');
+            for (const id of SALAH_NAMES)
+                assert(/^\d{1,2}:\d{2} (AM|PM)$/.test(row.times[id]), `Expected 12h format, got ${row.times[id]}`);
+        }
+
+        const baseHijri = gregorianToHijri(2026, 6, 1, 0);
+        const shiftedHijri = gregorianToHijri(2026, 6, 1, 1);
+        assertEqual(polarRows[0].hijriDate, shiftedHijri.formatted);
+        assert(polarRows[0].hijriDate !== baseHijri.formatted, 'Hijri adjustment must shift formatted Hijri date');
+    });
+
+    test('buildMonthlyTimetable applies per-day DST timezone offsets without shifting UTC instants', () => {
+        // Simulate Europe/London spring-forward on 2026-03-29: UTC+0 before day 29, UTC+60 on/after day 29
+        const rows = buildMonthlyTimetable({
+            year: 2026,
+            month: 3,
+            calcConfig: {
+                ...baseCalcConfig,
+                latitude: 51.5074,
+                longitude: -0.1278,
+            },
+            clockFormat: '24h',
+            getTimezoneOffsetMinutes: (_y, _m, day) => (day < 29 ? 0 : 60),
+        });
+
+        assertEqual(rows.length, 31);
+        const day28 = rows[27];
+        const day29 = rows[28];
+        assertEqual(day28.utcOffsetMinutes, 0);
+        assertEqual(day29.utcOffsetMinutes, 60);
+
+        const toMinutes = hhmm => {
+            const [h, m] = hhmm.split(':').map(Number);
+            return h * 60 + m;
+        };
+        // Dhuhr local display jumps by ~+60 min on DST spring-forward while UTC instant changes by < 2 min/day
+        const localDiffMin = toMinutes(day29.times.dhuhr) - toMinutes(day28.times.dhuhr);
+        assert(
+            localDiffMin >= 55 && localDiffMin <= 65,
+            `Expected ~+60m local Dhuhr shift across DST transition, got ${localDiffMin}m (${day28.times.dhuhr} -> ${day29.times.dhuhr})`
+        );
+        const utcDiffMin = (day29.timestamps.dhuhr - day28.timestamps.dhuhr - 86_400_000) / 60_000;
+        assert(
+            Math.abs(utcDiffMin) < 2,
+            `Expected continuous UTC Dhuhr across DST transition, got ${utcDiffMin}m drift`
+        );
+    });
+
+    test('serializeTimetableCsv escapes RFC 4180 characters and neutralizes spreadsheet formula injection', () => {
+        const rows = buildMonthlyTimetable({
+            year: 2026,
+            month: 1,
+            calcConfig: baseCalcConfig,
+            clockFormat: '24h',
+            getTimezoneOffsetMinutes: () => 0,
+        });
+
+        const csv = serializeTimetableCsv(rows);
+        assert(csv.endsWith('\r\n'), 'CSV must end with CRLF');
+        const lines = csv.slice(0, -2).split('\r\n');
+        assertEqual(lines[0], TIMETABLE_COLUMNS.join(','), 'CSV header must match columns');
+        assertEqual(lines.length, 32, 'January CSV must have 1 header + 31 data rows');
+
+        // Normal dates and times must remain clean without formula prefixes
+        const firstCols = lines[1].split(',');
+        assertEqual(firstCols[0], '2026-01-01');
+        assert(/^\d{2}:\d{2}$/.test(firstCols[2]), `Normal Fajr time must stay clean: ${firstCols[2]}`);
+
+        // Formula-injection triggers must be neutralized
+        assertEqual(neutralizeCsvFormula('=CMD()'), "'=CMD()");
+        assertEqual(neutralizeCsvFormula('+1+2'), "'+1+2");
+        assertEqual(neutralizeCsvFormula('-2+3'), "'-2+3");
+        assertEqual(neutralizeCsvFormula('@SUM(A1:A2)'), "'@SUM(A1:A2)");
+        assertEqual(neutralizeCsvFormula('\t=1'), "'\t=1");
+        assertEqual(neutralizeCsvFormula('\r=1'), "'\r=1");
+
+        // RFC 4180 quoting for commas, double-quotes, and newlines
+        assertEqual(escapeCsvCell('Sun, 20 Dec 2026'), '"Sun, 20 Dec 2026"');
+        assertEqual(escapeCsvCell('Say "Hello"'), '"Say ""Hello"""');
+        assertEqual(escapeCsvCell('=1,2'), '"\'=1,2"');
+        assertEqual(escapeCsvCell('line1\nline2'), '"line1\nline2"');
+
+        // Custom malicious row in serializeTimetableCsv
+        const maliciousCsv = serializeTimetableCsv([{
+            isoDate: '=HYPERLINK("https://example.invalid")',
+            hijriDate: '10, "Rajab" 1448 AH',
+            times: {
+                fajr: '+05:00',
+                sunrise: '06:30',
+                dhuhr: '-12:00',
+                asr: '@15:00',
+                maghrib: '\t17:30',
+                isha: '19:00',
+            },
+        }]);
+        const maliciousDataLine = maliciousCsv.split('\r\n')[1];
+        assert(maliciousDataLine.startsWith('"\'=HYPERLINK(""https://example.invalid"")"'), `Unexpected escaped formula: ${maliciousDataLine}`);
+        assert(maliciousDataLine.includes('"\''), 'Formula cells must be neutralized');
+        assert(maliciousDataLine.includes("'+05:00"), 'Leading + must be neutralized');
+        assert(maliciousDataLine.includes("'-12:00"), 'Leading - must be neutralized');
+        assert(maliciousDataLine.includes("'@15:00"), 'Leading @ must be neutralized');
+    });
+
+    test('serializeTimetableIcs produces RFC 5545 VCALENDAR with deterministic UIDs, UTC timestamps, escaping, folding, and CRLF', () => {
+        const rows = buildMonthlyTimetable({
+            year: 2024,
+            month: 2,
+            calcConfig: baseCalcConfig,
+            clockFormat: '24h',
+            getTimezoneOffsetMinutes: () => 0,
+        });
+
+        const ics = serializeTimetableIcs(rows, {
+            timeZone: 'Europe/London',
+            prodId: '-//Nomon//Nomon Salah Test//EN',
+            dtStamp: '20260101T000000Z',
+        });
+
+        // Strictly CRLF line endings (no bare LF)
+        assert(!/(?<!\r)\n/.test(ics), 'ICS must use CRLF (\\r\\n) line endings only');
+        assert(ics.startsWith('BEGIN:VCALENDAR\r\n'), 'ICS must start with BEGIN:VCALENDAR');
+        assert(ics.endsWith('END:VCALENDAR\r\n'), 'ICS must end with END:VCALENDAR\\r\\n');
+        assert(ics.includes('VERSION:2.0\r\n'), 'ICS must include VERSION:2.0');
+        assert(ics.includes('PRODID:-//Nomon//Nomon Salah Test//EN\r\n'), 'ICS must include PRODID');
+        assert(ics.includes('X-WR-TIMEZONE:Europe/London\r\n'), 'ICS must include X-WR-TIMEZONE when provided');
+
+        const eventCount = (ics.match(/BEGIN:VEVENT\r\n/g) || []).length;
+        const endEventCount = (ics.match(/END:VEVENT\r\n/g) || []).length;
+        assertEqual(eventCount, 29 * 6, 'Leap-year Feb 2024 must emit 29 * 6 = 174 VEVENT blocks');
+        assertEqual(endEventCount, eventCount, 'Every BEGIN:VEVENT must have a matching END:VEVENT');
+
+        // Deterministic UIDs, DTSTAMP, DTSTART, DTEND
+        assert(ics.includes('UID:nomon-salah-2024-02-01-fajr@nomon.local\r\n'), 'Deterministic UID for Feb 1 Fajr');
+        assert(ics.includes('UID:nomon-salah-2024-02-29-isha@nomon.local\r\n'), 'Deterministic UID for Feb 29 Isha');
+        assert(ics.includes('DTSTAMP:20260101T000000Z\r\n'), 'ICS must include provided DTSTAMP');
+        assert(/DTSTART:\d{8}T\d{6}Z\r\n/.test(ics), 'ICS must include UTC DTSTART');
+        assert(/DTEND:\d{8}T\d{6}Z\r\n/.test(ics), 'ICS must include UTC DTEND');
+
+        // Re-running with same inputs yields byte-for-byte identical output
+        const icsRepeat = serializeTimetableIcs(rows, {
+            timeZone: 'Europe/London',
+            prodId: '-//Nomon//Nomon Salah Test//EN',
+            dtStamp: '20260101T000000Z',
+        });
+        assertEqual(icsRepeat, ics, 'ICS output with fixed dtStamp must be deterministic');
+
+        // RFC 5545 text escaping & line folding
+        assertEqual(escapeIcsText('a\\b;c,d\ne'), 'a\\\\b\\;c\\,d\\ne');
+        const longLine = `DESCRIPTION:${'A'.repeat(120)}`;
+        const folded = foldIcsLine(longLine);
+        assert(folded.includes('\r\n '), 'Long ICS line must be folded with CRLF + space');
+        for (const seg of folded.split('\r\n'))
+            assert(seg.length <= 75, `Folded ICS line exceeded 75 octets: ${seg.length}`);
+    });
+
+    test('salahSettingsPage.js wires Monthly Timetable dialog and async Gtk.FileDialog ICS/CSV export', async () => {
+        const src = await readTextFile('tools/manager/ui/settings/salahSettingsPage.js');
+        assert(src.includes('buildMonthlyTimetable'), 'Expected buildMonthlyTimetable in salahSettingsPage.js');
+        assert(src.includes('serializeTimetableCsv'), 'Expected serializeTimetableCsv in salahSettingsPage.js');
+        assert(src.includes('serializeTimetableIcs'), 'Expected serializeTimetableIcs in salahSettingsPage.js');
+        assert(src.includes('Monthly Timetable'), 'Expected Monthly Timetable row in salahSettingsPage.js');
+        assert(src.includes('new Adw.Dialog'), 'Expected Adw.Dialog for monthly timetable preview');
+        assert(src.includes('new Gtk.FileDialog'), 'Expected Gtk.FileDialog for offline export');
+        assert(src.includes('replace_contents_bytes_async'), 'Expected async file writing via replace_contents_bytes_async');
+        assert(!src.includes('replace_contents('), 'Must not use synchronous replace_contents');
     });
 });

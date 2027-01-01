@@ -12,6 +12,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
 
+import {ResourceTracker} from '../../../../shared/lifecycle.js';
 import {formatGregorianDate, gregorianToHijri} from '../../../../shared/salah/hijriCalendar.js';
 import {SALAH_NAMES, calculateSalahTimes} from '../../../../shared/salah/salahCalculator.js';
 import {
@@ -27,6 +28,14 @@ import {
 import {CALCULATION_METHODS} from '../../../../shared/salah/salahMethods.js';
 import {SALAH_LABELS} from '../../../../shared/salah/salahReminderLogic.js';
 import {
+    TIMETABLE_COLUMNS,
+    buildMonthlyTimetable,
+    formatMonthYearTitle,
+    serializeTimetableCsv,
+    serializeTimetableIcs,
+} from '../../../../shared/salah/timetableExportLogic.js';
+import {setButtonAccessibleLabel} from '../uiHelpers.js';
+import {
     bindComboRow,
     bindSpinRow,
     bindSwitchRow,
@@ -39,6 +48,9 @@ import {
 const PAGE_TITLE = 'Nomon Salah Settings';
 const DESKTOP_INTERFACE_SCHEMA = 'org.gnome.desktop.interface';
 const CLOCK_FORMAT_KEY = 'clock-format';
+const MIN_TIMETABLE_YEAR = 1583;
+const MAX_TIMETABLE_YEAR = 3000;
+const textEncoder = new TextEncoder();
 
 const PREVIEW_KEYS = [
     'location-configured',
@@ -112,6 +124,557 @@ function readClockFormat(interfaceSettings) {
     } catch {
         return '24h';
     }
+}
+
+function getLocalTimezoneOffsetMinutes(year, month, day, epochMs = null) {
+    try {
+        if (typeof epochMs === 'number' && Number.isFinite(epochMs)) {
+            const dt = GLib.DateTime.new_from_unix_local(Math.round(epochMs / 1000));
+            if (dt)
+                return Math.round(dt.get_utc_offset() / 60_000_000);
+        }
+        const noonLocal = GLib.DateTime.new_local(year, month, day, 12, 0, 0);
+        if (noonLocal)
+            return Math.round(noonLocal.get_utc_offset() / 60_000_000);
+    } catch {
+        // Fallback to JS Date below
+    }
+    if (typeof epochMs === 'number' && Number.isFinite(epochMs))
+        return -(new Date(epochMs).getTimezoneOffset());
+    return -(new Date(year, month - 1, day, 12, 0, 0).getTimezoneOffset());
+}
+
+function detectLocalTimeZoneName() {
+    try {
+        const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (typeof resolved === 'string' && resolved.trim().length > 0)
+            return resolved.trim();
+    } catch {
+        // Optional in minimal runtimes
+    }
+    try {
+        const envTz = GLib.getenv('TZ');
+        if (typeof envTz === 'string' && envTz.trim().length > 0)
+            return envTz.trim();
+    } catch {
+        // Ignore
+    }
+    return '';
+}
+
+function isFileDialogCancelled(err) {
+    if (!err)
+        return false;
+    if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+        return true;
+    if (Gtk.DialogError && err.matches?.(Gtk.DialogError, Gtk.DialogError.DISMISSED))
+        return true;
+    if (Gtk.DialogError && err.matches?.(Gtk.DialogError, Gtk.DialogError.CANCELLED))
+        return true;
+    return false;
+}
+
+function createExportFileFilters(format) {
+    if (typeof Gtk.FileFilter !== 'function' || typeof Gio.ListStore !== 'function')
+        return {filters: null, defaultFilter: null};
+
+    const filter = new Gtk.FileFilter();
+    if (format === 'ics') {
+        filter.set_name('iCalendar Files (*.ics)');
+        filter.add_pattern('*.ics');
+        if (typeof filter.add_mime_type === 'function')
+            filter.add_mime_type('text/calendar');
+    } else {
+        filter.set_name('CSV Files (*.csv)');
+        filter.add_pattern('*.csv');
+        if (typeof filter.add_mime_type === 'function')
+            filter.add_mime_type('text/csv');
+    }
+
+    const filters = Gio.ListStore.new(Gtk.FileFilter.$gtype);
+    filters.append(filter);
+    return {filters, defaultFilter: filter};
+}
+
+function pickTimetableExportFile(parentWindow, {format, suggestedName, cancellable = null}) {
+    if (typeof Gtk.FileDialog !== 'function')
+        return Promise.reject(new Error('Native Gtk.FileDialog is unavailable in this GTK version.'));
+
+    const {filters, defaultFilter} = createExportFileFilters(format);
+    const fileDialog = new Gtk.FileDialog({
+        title: format === 'ics' ? 'Export Monthly Timetable (.ics)' : 'Export Monthly Timetable (.csv)',
+        initial_name: suggestedName,
+        modal: true,
+    });
+    if (filters)
+        fileDialog.set_filters(filters);
+    if (defaultFilter)
+        fileDialog.set_default_filter(defaultFilter);
+
+    return new Promise((resolve, reject) => {
+        fileDialog.save(parentWindow, cancellable, (dlg, res) => {
+            try {
+                const file = dlg.save_finish(res);
+                resolve(file ?? null);
+            } catch (err) {
+                if (isFileDialogCancelled(err)) {
+                    resolve(null);
+                    return;
+                }
+                reject(err);
+            }
+        });
+    });
+}
+
+function writeGioFileTextAsync(file, content, cancellable = null) {
+    const bytes = new GLib.Bytes(textEncoder.encode(content));
+    return new Promise((resolve, reject) => {
+        file.replace_contents_bytes_async(
+            bytes,
+            null,
+            false,
+            Gio.FileCreateFlags.REPLACE_DESTINATION,
+            cancellable,
+            (target, res) => {
+                try {
+                    target.replace_contents_finish(res);
+                    resolve();
+                } catch (err) {
+                    reject(err);
+                }
+            }
+        );
+    });
+}
+
+function showTimetableToast(toastOverlay, message, timeout = 4) {
+    if (!toastOverlay || typeof toastOverlay.add_toast !== 'function')
+        return;
+    toastOverlay.add_toast(new Adw.Toast({
+        title: String(message ?? ''),
+        timeout,
+        use_markup: false,
+    }));
+}
+
+function formatHijriMonthSpan(rows) {
+    if (!Array.isArray(rows) || rows.length === 0)
+        return '';
+    const first = rows[0]?.hijri;
+    const last = rows[rows.length - 1]?.hijri;
+    if (!first || !last)
+        return '';
+    if (first.month === last.month && first.year === last.year)
+        return `${first.monthName} ${first.year} AH`;
+    if (first.year === last.year)
+        return `${first.monthName} – ${last.monthName} ${first.year} AH`;
+    return `${first.monthName} ${first.year} – ${last.monthName} ${last.year} AH`;
+}
+
+function openMonthlyTimetableDialog({parentWidget, settings, interfaceSettings, parentTracker}) {
+    const scope = new ResourceTracker();
+    const nowLocal = GLib.DateTime.new_now_local();
+    const todayYear = nowLocal.get_year();
+    const todayMonth = nowLocal.get_month();
+    const todayDay = nowLocal.get_day_of_month();
+
+    let currentYear = todayYear;
+    let currentMonth = todayMonth;
+    let currentRows = [];
+    let exporting = false;
+    let dialog = null;
+
+    const toastOverlay = new Adw.ToastOverlay();
+    const windowTitle = new Adw.WindowTitle({
+        title: 'Monthly Prayer Timetable',
+        subtitle: '',
+    });
+
+    const headerBar = new Adw.HeaderBar({
+        title_widget: windowTitle,
+    });
+
+    const prevBtn = new Gtk.Button({
+        icon_name: 'go-previous-symbolic',
+        valign: Gtk.Align.CENTER,
+        tooltip_text: 'Previous Month',
+        css_classes: ['flat'],
+    });
+    setButtonAccessibleLabel(prevBtn, 'Previous Month', 'Show prayer times for the previous month');
+
+    const todayBtn = new Gtk.Button({
+        label: 'Today',
+        valign: Gtk.Align.CENTER,
+        tooltip_text: 'Jump to Current Month',
+        css_classes: ['flat'],
+    });
+
+    const nextBtn = new Gtk.Button({
+        icon_name: 'go-next-symbolic',
+        valign: Gtk.Align.CENTER,
+        tooltip_text: 'Next Month',
+        css_classes: ['flat'],
+    });
+    setButtonAccessibleLabel(nextBtn, 'Next Month', 'Show prayer times for the next month');
+
+    const monthHeadingLabel = new Gtk.Label({
+        label: formatMonthYearTitle(currentYear, currentMonth),
+        hexpand: true,
+        halign: Gtk.Align.CENTER,
+        css_classes: ['title-4'],
+    });
+
+    const exportIcsBtn = new Gtk.Button({
+        label: 'Export .ics',
+        valign: Gtk.Align.CENTER,
+        tooltip_text: 'Export this month as an offline iCalendar (.ics) file',
+        css_classes: ['suggested-action'],
+    });
+
+    const exportCsvBtn = new Gtk.Button({
+        label: 'Export .csv',
+        valign: Gtk.Align.CENTER,
+        tooltip_text: 'Export this month as an offline CSV (.csv) spreadsheet',
+    });
+
+    const navControlsBox = new Gtk.Box({
+        orientation: Gtk.Orientation.HORIZONTAL,
+        spacing: 4,
+        valign: Gtk.Align.CENTER,
+    });
+    navControlsBox.append(prevBtn);
+    navControlsBox.append(todayBtn);
+    navControlsBox.append(nextBtn);
+
+    const exportControlsBox = new Gtk.Box({
+        orientation: Gtk.Orientation.HORIZONTAL,
+        spacing: 8,
+        valign: Gtk.Align.CENTER,
+    });
+    exportControlsBox.append(exportIcsBtn);
+    exportControlsBox.append(exportCsvBtn);
+
+    const controlsBar = new Gtk.Box({
+        orientation: Gtk.Orientation.HORIZONTAL,
+        spacing: 12,
+        margin_top: 10,
+        margin_bottom: 10,
+        margin_start: 16,
+        margin_end: 16,
+    });
+    controlsBar.append(navControlsBox);
+    controlsBar.append(monthHeadingLabel);
+    controlsBar.append(exportControlsBox);
+
+    const scrolled = new Gtk.ScrolledWindow({
+        hexpand: true,
+        vexpand: true,
+        hscrollbar_policy: Gtk.PolicyType.AUTOMATIC,
+        vscrollbar_policy: Gtk.PolicyType.AUTOMATIC,
+    });
+
+    const bodyBox = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 0,
+        hexpand: true,
+        vexpand: true,
+    });
+    bodyBox.append(controlsBar);
+    bodyBox.append(new Gtk.Separator({orientation: Gtk.Orientation.HORIZONTAL}));
+    bodyBox.append(scrolled);
+
+    const toolbarView = new Adw.ToolbarView();
+    toolbarView.add_top_bar(headerBar);
+    toolbarView.set_content(bodyBox);
+    toastOverlay.set_child(toolbarView);
+
+    const updateExportSensitivity = () => {
+        const canExport = !exporting && currentRows.length > 0;
+        exportIcsBtn.sensitive = canExport;
+        exportCsvBtn.sensitive = canExport;
+    };
+
+    const renderMonth = () => {
+        if (scope.disposed)
+            return;
+
+        const configured = safeGetBoolean(settings, 'location-configured', false);
+        const latitude = safeGetDouble(settings, 'latitude', 0);
+        const longitude = safeGetDouble(settings, 'longitude', 0);
+        const active = hasConfiguredCoordinates(configured, latitude, longitude);
+
+        monthHeadingLabel.label = formatMonthYearTitle(currentYear, currentMonth);
+        prevBtn.sensitive = !(currentYear <= MIN_TIMETABLE_YEAR && currentMonth <= 1);
+        nextBtn.sensitive = !(currentYear >= MAX_TIMETABLE_YEAR && currentMonth >= 12);
+        todayBtn.sensitive = currentYear !== todayYear || currentMonth !== todayMonth;
+
+        if (!active) {
+            currentRows = [];
+            windowTitle.subtitle = 'Location Not Configured';
+            scrolled.set_child(new Adw.StatusPage({
+                icon_name: 'find-location-symbolic',
+                title: 'Location Not Configured',
+                description: 'Enter valid coordinates and click Apply to generate a monthly prayer timetable.',
+            }));
+            updateExportSensitivity();
+            return;
+        }
+
+        const calcConfig = readSalahCalcConfig(settings);
+        const hijriAdjustment = safeGetInt(settings, 'hijri-adjustment', 0);
+        const clockFormat = readClockFormat(interfaceSettings);
+
+        try {
+            currentRows = buildMonthlyTimetable({
+                year: currentYear,
+                month: currentMonth,
+                calcConfig,
+                clockFormat,
+                hijriAdjustment,
+                getTimezoneOffsetMinutes: getLocalTimezoneOffsetMinutes,
+            });
+        } catch (err) {
+            currentRows = [];
+            windowTitle.subtitle = '';
+            scrolled.set_child(new Adw.StatusPage({
+                icon_name: 'dialog-error-symbolic',
+                title: 'Unable to Calculate Timetable',
+                description: String(err?.message ?? err),
+            }));
+            updateExportSensitivity();
+            return;
+        }
+
+        windowTitle.subtitle = formatHijriMonthSpan(currentRows);
+
+        const grid = new Gtk.Grid({
+            column_spacing: 16,
+            row_spacing: 6,
+            margin_top: 12,
+            margin_bottom: 16,
+            margin_start: 16,
+            margin_end: 16,
+        });
+
+        for (let col = 0; col < TIMETABLE_COLUMNS.length; col++) {
+            const headerLabel = new Gtk.Label({
+                label: TIMETABLE_COLUMNS[col],
+                halign: col < 2 ? Gtk.Align.START : Gtk.Align.END,
+                hexpand: col === 1,
+                css_classes: ['heading', 'dimmed'],
+            });
+            grid.attach(headerLabel, col, 0, 1, 1);
+        }
+
+        grid.attach(
+            new Gtk.Separator({orientation: Gtk.Orientation.HORIZONTAL}),
+            0,
+            1,
+            TIMETABLE_COLUMNS.length,
+            1
+        );
+
+        for (let i = 0; i < currentRows.length; i++) {
+            const row = currentRows[i];
+            const gridRow = i + 2;
+            const isToday =
+                row.year === todayYear &&
+                row.month === todayMonth &&
+                row.day === todayDay;
+
+            const dateClasses = isToday ? ['heading', 'accent'] : [];
+            const hijriClasses = isToday ? ['accent'] : ['dimmed'];
+            const timeClasses = isToday ? ['numeric', 'heading', 'accent'] : ['numeric'];
+
+            const dateLabel = new Gtk.Label({
+                label: row.gregorianDate,
+                halign: Gtk.Align.START,
+                css_classes: dateClasses,
+            });
+            grid.attach(dateLabel, 0, gridRow, 1, 1);
+
+            const hijriLabel = new Gtk.Label({
+                label: row.hijriDate,
+                halign: Gtk.Align.START,
+                hexpand: true,
+                css_classes: hijriClasses,
+            });
+            grid.attach(hijriLabel, 1, gridRow, 1, 1);
+
+            for (let pIdx = 0; pIdx < SALAH_NAMES.length; pIdx++) {
+                const prayerId = SALAH_NAMES[pIdx];
+                const timeLabel = new Gtk.Label({
+                    label: row.times[prayerId] ?? UNCONFIGURED_TIME_LABEL,
+                    halign: Gtk.Align.END,
+                    css_classes: timeClasses,
+                });
+                grid.attach(timeLabel, pIdx + 2, gridRow, 1, 1);
+            }
+        }
+
+        scrolled.set_child(grid);
+        updateExportSensitivity();
+    };
+
+    const handleExport = async format => {
+        if (exporting || currentRows.length === 0 || scope.disposed)
+            return;
+
+        exporting = true;
+        updateExportSensitivity();
+
+        const cancellable = scope.createCancellable();
+        const yearStr = String(currentYear).padStart(4, '0');
+        const monthStr = String(currentMonth).padStart(2, '0');
+        const suggestedName = `nomon-salah-${yearStr}-${monthStr}.${format}`;
+        const parentWindow = typeof parentWidget?.get_root === 'function'
+            ? parentWidget.get_root()
+            : null;
+
+        try {
+            const file = await pickTimetableExportFile(parentWindow, {
+                format,
+                suggestedName,
+                cancellable,
+            });
+            if (!file || scope.disposed)
+                return;
+
+            const payload = format === 'ics'
+                ? serializeTimetableIcs(currentRows, {timeZone: detectLocalTimeZoneName()})
+                : serializeTimetableCsv(currentRows);
+
+            await writeGioFileTextAsync(file, payload, cancellable);
+            if (scope.disposed)
+                return;
+
+            const targetName = file.get_basename?.() || suggestedName;
+            showTimetableToast(
+                toastOverlay,
+                `Exported ${formatMonthYearTitle(currentYear, currentMonth)} timetable to ${targetName}`
+            );
+        } catch (err) {
+            if (!isFileDialogCancelled(err) && !scope.disposed) {
+                showTimetableToast(
+                    toastOverlay,
+                    `Failed to export timetable: ${err?.message ?? String(err)}`
+                );
+            }
+        } finally {
+            exporting = false;
+            if (!scope.disposed)
+                updateExportSensitivity();
+        }
+    };
+
+    scope.connect(prevBtn, 'clicked', () => {
+        if (currentYear <= MIN_TIMETABLE_YEAR && currentMonth <= 1)
+            return;
+        if (currentMonth === 1) {
+            currentMonth = 12;
+            currentYear -= 1;
+        } else {
+            currentMonth -= 1;
+        }
+        renderMonth();
+    });
+
+    scope.connect(nextBtn, 'clicked', () => {
+        if (currentYear >= MAX_TIMETABLE_YEAR && currentMonth >= 12)
+            return;
+        if (currentMonth === 12) {
+            currentMonth = 1;
+            currentYear += 1;
+        } else {
+            currentMonth += 1;
+        }
+        renderMonth();
+    });
+
+    scope.connect(todayBtn, 'clicked', () => {
+        currentYear = todayYear;
+        currentMonth = todayMonth;
+        renderMonth();
+    });
+
+    scope.connect(exportIcsBtn, 'clicked', () => {
+        void handleExport('ics');
+    });
+
+    scope.connect(exportCsvBtn, 'clicked', () => {
+        void handleExport('csv');
+    });
+
+    if (typeof settings.connect === 'function') {
+        for (const key of PREVIEW_KEYS) {
+            scope.connect(settings, `changed::${key}`, () => {
+                if (!scope.disposed)
+                    renderMonth();
+            });
+        }
+    }
+    if (interfaceSettings && typeof interfaceSettings.connect === 'function') {
+        scope.connect(interfaceSettings, `changed::${CLOCK_FORMAT_KEY}`, () => {
+            if (!scope.disposed)
+                renderMonth();
+        });
+    }
+
+    renderMonth();
+
+    const parentRoot = typeof parentWidget?.get_root === 'function'
+        ? parentWidget.get_root()
+        : null;
+
+    if (Adw.Dialog) {
+        dialog = new Adw.Dialog({
+            title: 'Monthly Prayer Timetable',
+            content_width: 780,
+            content_height: 540,
+            can_close: true,
+            child: toastOverlay,
+        });
+        scope.connect(dialog, 'closed', () => {
+            scope.dispose();
+        });
+        parentTracker?.addCleanup?.(() => {
+            if (!scope.disposed) {
+                try {
+                    dialog.force_close?.();
+                } catch {
+                    // Already closed
+                }
+                scope.dispose();
+            }
+        });
+        dialog.present(parentRoot || parentWidget);
+        return dialog;
+    }
+
+    dialog = new Adw.Window({
+        transient_for: parentRoot,
+        modal: true,
+        title: 'Monthly Prayer Timetable',
+        default_width: 780,
+        default_height: 540,
+        content: toastOverlay,
+    });
+    scope.connect(dialog, 'destroy', () => {
+        scope.dispose();
+    });
+    parentTracker?.addCleanup?.(() => {
+        if (!scope.disposed) {
+            try {
+                dialog.close?.();
+            } catch {
+                // Already closed
+            }
+            scope.dispose();
+        }
+    });
+    dialog.present();
+    return dialog;
 }
 
 function createIntSpinRow({tracker, settings, key, title, subtitle = '', min, max, step = 1}) {
@@ -378,11 +941,39 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
         previewPrayerRows.set(id, {row, timeLabel});
     }
 
+    const monthlyTimetableRow = new Adw.ActionRow({
+        title: 'Monthly Timetable',
+        subtitle: 'Preview full-month prayer times and export offline to .ics or .csv.',
+        sensitive: false,
+        use_markup: false,
+    });
+    const monthlyTimetableBtn = new Gtk.Button({
+        label: 'View Timetable',
+        valign: Gtk.Align.CENTER,
+        sensitive: false,
+    });
+    monthlyTimetableRow.add_suffix(monthlyTimetableBtn);
+    monthlyTimetableRow.activatable_widget = monthlyTimetableBtn;
+    tracker.connect(monthlyTimetableBtn, 'clicked', () => {
+        if (!tracker.disposed) {
+            openMonthlyTimetableDialog({
+                parentWidget: page,
+                settings,
+                interfaceSettings,
+                parentTracker: tracker,
+            });
+        }
+    });
+    previewGroup.add(monthlyTimetableRow);
+
     const updatePreview = () => {
         const configured = safeGetBoolean(settings, 'location-configured', false);
         const latitude = safeGetDouble(settings, 'latitude', 0);
         const longitude = safeGetDouble(settings, 'longitude', 0);
         const active = hasConfiguredCoordinates(configured, latitude, longitude);
+
+        monthlyTimetableRow.sensitive = active;
+        monthlyTimetableBtn.sensitive = active;
 
         if (!active) {
             previewStatusRow.visible = true;
