@@ -28,11 +28,13 @@ import {
     fuzzyMatchScore,
     getCategoryLabel,
     parseCommandQuery,
+    resolveCommandEmptyState,
     scoreCandidateFields,
 } from '../extensions/command/logic/commandQueryLogic.js';
 import {
     ProviderRegistry,
     clampMaxResults,
+    normalizeExecutionResult,
     rankAndDeduplicateResults,
 } from '../extensions/command/logic/providerRegistryLogic.js';
 import {
@@ -223,6 +225,42 @@ describe('Nomon Command — Query Parsing & Fuzzy Matching (commandQueryLogic.js
         assert(titleHit > subHit, 'title match must outrank subtitle match');
         assertEqual(getCategoryLabel(COMMAND_CATEGORIES.CALCULATOR), 'Calculator');
         assertEqual(getCategoryLabel('unknown'), 'Action');
+    });
+
+    test('resolveCommandEmptyState provides contextual usage hints and disabled provider/companion explanations', () => {
+        const idle = resolveCommandEmptyState('');
+        assertEqual(idle.kind, 'idle');
+        assertEqual(idle.title, 'Nomon Command');
+
+        const activeAll = Object.values(COMMAND_CATEGORIES);
+
+        const calcHint = resolveCommandEmptyState('=', {activeCategories: activeAll});
+        assertEqual(calcHint.kind, 'hint');
+        assert(calcHint.subtitle.includes('='), 'Calculator empty hint should include example with =');
+
+        const unitHint = resolveCommandEmptyState('u:', {activeCategories: activeAll});
+        assertEqual(unitHint.kind, 'hint');
+        assert(unitHint.subtitle.includes('u:'), 'Units empty hint should include example with u:');
+
+        const fileHint = resolveCommandEmptyState('fl:', {activeCategories: activeAll});
+        assertEqual(fileHint.kind, 'hint');
+        assert(fileHint.subtitle.includes('fl:'), 'File empty hint should include example with fl:');
+
+        const disabledBuiltIn = resolveCommandEmptyState('= 2+2', {
+            activeCategories: [COMMAND_CATEGORIES.APPS, COMMAND_CATEGORIES.WINDOWS],
+        });
+        assertEqual(disabledBuiltIn.kind, 'disabled');
+        assert(disabledBuiltIn.title.toLowerCase().includes('disabled'), 'Disabled built-in provider should state disabled');
+
+        const disabledCompanion = resolveCommandEmptyState('c: invoice', {
+            activeCategories: [COMMAND_CATEGORIES.APPS, COMMAND_CATEGORIES.CALCULATOR],
+        });
+        assertEqual(disabledCompanion.kind, 'disabled');
+        assert(disabledCompanion.title.includes('Nomon Clip'), 'Unavailable companion should identify Nomon Clip');
+
+        const noMatches = resolveCommandEmptyState('nonexistent-xyz', {activeCategories: activeAll});
+        assertEqual(noMatches.kind, 'empty');
+        assert(noMatches.title.includes('nonexistent-xyz'), 'Generic no-matches should quote user query');
     });
 });
 
@@ -449,6 +487,167 @@ describe('Nomon Command — Modular Provider Registry (providerRegistryLogic.js)
 
         assertDeepEqual(executed, ['focus:25:Deep Work', 'file:file:///tmp/demo.txt']);
     });
+
+    test('getActiveCategories returns only enabled unique categories and isolates isEnabled errors', () => {
+        let windowsEnabled = true;
+        const registry = new ProviderRegistry();
+        registry
+            .register({
+                id: 'apps-1',
+                category: COMMAND_CATEGORIES.APPS,
+                isEnabled: () => true,
+                query: () => [],
+            })
+            .register({
+                id: 'apps-2',
+                category: COMMAND_CATEGORIES.APPS,
+                isEnabled: () => true,
+                query: () => [],
+            })
+            .register({
+                id: 'windows',
+                category: COMMAND_CATEGORIES.WINDOWS,
+                isEnabled: () => windowsEnabled,
+                query: () => [],
+            })
+            .register({
+                id: 'clip',
+                category: COMMAND_CATEGORIES.CLIP,
+                isEnabled: () => false,
+                query: () => [],
+            })
+            .register({
+                id: 'faulty',
+                category: COMMAND_CATEGORIES.SHELF,
+                isEnabled: () => {
+                    throw new Error('broken predicate');
+                },
+                query: () => [],
+            });
+
+        assertDeepEqual(registry.getActiveCategories(), [COMMAND_CATEGORIES.APPS, COMMAND_CATEGORIES.WINDOWS]);
+
+        windowsEnabled = false;
+        assertDeepEqual(registry.getActiveCategories(), [COMMAND_CATEGORIES.APPS]);
+    });
+
+    test('providers and normalizeExecutionResult return structured feedback for confirmation, immediate close, and errors', async () => {
+        assertDeepEqual(normalizeExecutionResult(undefined), {ok: true, message: '', keepOpen: false});
+        assertDeepEqual(normalizeExecutionResult(false, 'Lock failed'), {
+            ok: false,
+            message: 'Lock failed',
+            keepOpen: true,
+        });
+        assertDeepEqual(normalizeExecutionResult({ok: true, message: 'Copied 42', keepOpen: true}), {
+            ok: true,
+            message: 'Copied 42',
+            keepOpen: true,
+        });
+        assertDeepEqual(normalizeExecutionResult({ok: false, message: '', keepOpen: false}, 'Fallback error'), {
+            ok: false,
+            message: 'Fallback error',
+            keepOpen: true,
+        });
+
+        let copySucceeds = true;
+        let lockSucceeds = false;
+        const settings = createMockGSettings({
+            'enable-calculator': true,
+            'enable-units': true,
+            'enable-windows': true,
+            'enable-apps': true,
+            'enable-system-actions': true,
+        });
+        const registry = createCommandProviderRegistry({
+            settings,
+            appWindowService: {
+                copyText: () => copySucceeds,
+                getOpenWindows: () => [{id: 1, title: 'Terminal', appName: 'Console', workspaceIndex: 1, app: null, window: 'w1'}],
+                activateWindow: () => true,
+                getInstalledApps: async () => [{id: 'files', name: 'Files', description: 'Browse files', keywords: [], app: 'a1'}],
+                launchApp: () => true,
+            },
+            systemActionsService: {
+                getSystemActions: () => [
+                    {
+                        id: 'system:lock',
+                        title: 'Lock Screen',
+                        subtitle: 'Lock session',
+                        iconName: 'system-lock-screen-symbolic',
+                        keywords: ['lock'],
+                        run: async () => lockSucceeds,
+                    },
+                    {
+                        id: 'system:toggle-theme',
+                        title: 'Switch Theme to Light',
+                        subtitle: 'Toggle theme',
+                        iconName: 'weather-clear-symbolic',
+                        keywords: ['theme'],
+                        run: async () => ({ok: true, nextMode: 'light'}),
+                    },
+                ],
+            },
+            companions: {
+                isFocusAvailable: () => false,
+                isShelfAvailable: () => true,
+                shelfAddFromClipboard: async () => true,
+                shelfGetState: async () => ({items: []}),
+                isClipAvailable: () => true,
+                clipSearchHistory: async () => [{id: 'c1', kind: 'text', preview: 'hello', pinned: false}],
+                clipActivateEntry: async () => true,
+                isFileAvailable: () => false,
+            },
+        });
+
+        // Non-focus-stealing calculator copy shows confirmation
+        const calcRes = await registry.query('= 2 + 2', {maxResults: 5});
+        const calcExec = await calcRes.results[0].execute();
+        assertEqual(calcExec.ok, true);
+        assertEqual(calcExec.keepOpen, true);
+        assert(calcExec.message.includes('4'), 'Calculator feedback should include copied value');
+
+        // Failed copy keeps palette open with error
+        copySucceeds = false;
+        const calcFail = await calcRes.results[0].execute();
+        assertEqual(calcFail.ok, false);
+        assertEqual(calcFail.keepOpen, true);
+        assert(calcFail.message.length > 0, 'Failed copy must provide error message');
+        copySucceeds = true;
+
+        // Focus-switching app launch closes immediately on success
+        const appRes = await registry.query('a: files', {maxResults: 5});
+        const appExec = await appRes.results[0].execute();
+        assertDeepEqual(appExec, {ok: true, message: '', keepOpen: false});
+
+        // Non-focus-stealing theme toggle shows confirmation
+        const themeRes = await registry.query('s: theme', {maxResults: 5});
+        const themeExec = await themeRes.results[0].execute();
+        assertEqual(themeExec.ok, true);
+        assertEqual(themeExec.keepOpen, true);
+        assert(themeExec.message.includes('Light'), 'Theme toggle feedback should report target theme');
+
+        // Failed lock screen keeps palette open with error
+        const lockRes = await registry.query('s: lock', {maxResults: 5});
+        const lockFail = await lockRes.results[0].execute();
+        assertEqual(lockFail.ok, false);
+        assertEqual(lockFail.keepOpen, true);
+
+        // Successful lock screen closes immediately
+        lockSucceeds = true;
+        const lockOk = await lockRes.results[0].execute();
+        assertDeepEqual(lockOk, {ok: true, message: '', keepOpen: false});
+
+        // Shelf stage and Clip restore show confirmation
+        const shelfRes = await registry.query('sh: stage', {maxResults: 5});
+        const shelfExec = await shelfRes.results[0].execute();
+        assertEqual(shelfExec.ok, true);
+        assertEqual(shelfExec.keepOpen, true);
+
+        const clipRes = await registry.query('c: hello', {maxResults: 5});
+        const clipExec = await clipRes.results[0].execute();
+        assertEqual(clipExec.ok, true);
+        assertEqual(clipExec.keepOpen, true);
+    });
 });
 
 describe('Nomon Clip D-Bus Extension — SearchHistory & ActivateEntry Security', () => {
@@ -553,6 +752,21 @@ describe('Nomon Command — Manager Integration, Theme CSS, and Static/Lifecycle
         });
         const css = buildExtensionThemeOverrideCss('command', lightTheme);
         assert(css.includes('.nomon-command-palette'), 'Expected runtime CSS override for command');
+        assert(css.includes('StLabel.hint-text'), 'Expected light theme override for .nomon-command-search StLabel.hint-text');
+        assert(css.includes('.nomon-command-hint-chip:hover'), 'Expected light theme override for .nomon-command-hint-chip:hover');
+        assert(css.includes('.nomon-command-row-selected .nomon-command-row-badge'), 'Expected light theme override for selected row badge');
+        assert(css.includes('.nomon-command-row-selected:hover'), 'Expected light theme override for .nomon-command-row-selected:hover');
+        assert(css.includes('.nomon-command-status-bar'), 'Expected light theme override for inline status bar');
+        assert(css.includes('.nomon-command-status-bar-success'), 'Expected light theme override for success status bar');
+        assert(css.includes('.nomon-command-status-bar-error'), 'Expected light theme override for error status bar');
+
+        const hcLightTheme = resolveEffectiveTheme({
+            systemTheme: {dark: false, highContrast: true},
+            themeConfig: {themeMode: 'light', accentSource: 'gnome'},
+        });
+        const hcCss = buildExtensionThemeOverrideCss('command', hcLightTheme);
+        assert(hcCss.includes('border: 2px solid'), 'Expected 2px borders in high-contrast light mode');
+        assert(hcCss.includes('.nomon-command-status-bar-error'), 'Expected high-contrast error status bar override');
 
         if (ensureAdwDisplayReady()) {
             const tracker = new ResourceTracker();
@@ -609,10 +823,19 @@ describe('Nomon Command — Manager Integration, Theme CSS, and Static/Lifecycle
         assert(viewSrc.includes('animatePopupOpen') && viewSrc.includes('animatePopupClose'), 'CommandPaletteView must use GPU-only popup animations');
         assert(!viewSrc.includes('vertical: true'), 'CommandPaletteView must use Clutter.Orientation.VERTICAL');
         assert(!/from\s+['"]\.\.\/services\//.test(viewSrc), 'CommandPaletteView must not import from ../services/');
+        assert(viewSrc.includes("accessible_name: 'Nomon Command Palette'"), 'CommandPaletteView root must set accessible_name');
+        assert(viewSrc.includes("accessible_name: 'Command search'"), 'CommandPaletteView search entry must set accessible_name');
+        assert(viewSrc.includes('accessible_name: `Filter by '), 'CommandPaletteView category chips must set accessible_name');
+        assert(viewSrc.includes('accessible_name: accessibleParts.join'), 'CommandPaletteView result rows must set accessible_name');
 
         const controllerSrc = readRepoFile('extensions/command/ui/commandController.js');
         assert(controllerSrc.includes('PopupModalSession'), 'CommandController must use PopupModalSession');
         assert(!/from\s+['"]\.\.\/services\//.test(controllerSrc), 'CommandController must not import from ../services/');
+        assert(!/onExecute\?\.\(item\)\)\.catch\(\(\) => \{\}\)/.test(controllerSrc), 'CommandController must not swallow onExecute errors');
+        assert(controllerSrc.includes('this._tracker.timeout('), 'CommandController must schedule feedback auto-close via ResourceTracker.timeout');
+
+        const sysActionsSrc = readRepoFile('extensions/command/services/systemActionsService.js');
+        assert(sysActionsSrc.includes('watchFile: true'), 'SystemActionsService must initialize ThemeConfigService with watchFile: true');
 
         const extSrc = readRepoFile('extensions/command/extension.js');
         assert(extSrc.includes('new ResourceTracker()'), 'extension.js must create ResourceTracker');

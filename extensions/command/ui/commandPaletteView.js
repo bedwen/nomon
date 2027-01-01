@@ -29,6 +29,7 @@ import {
 import {
     CATEGORY_PREFIX_HINTS,
     getCategoryLabel,
+    resolveCommandEmptyState,
 } from '../logic/commandQueryLogic.js';
 
 const PALETTE_BASE_WIDTH = 620;
@@ -54,6 +55,7 @@ export class CommandPaletteView {
         this._selectedIndex = -1;
         this._rowActors = [];
         this._hintChips = new Map();
+        this._availableCategories = null;
         this._showHints = true;
         this._compactMode = false;
         this._suppressQuerySignal = false;
@@ -81,6 +83,9 @@ export class CommandPaletteView {
             this._hintsRow = null;
             this._prefixPill = null;
             this._emptyBox = null;
+            this._statusBar = null;
+            this._statusIcon = null;
+            this._statusLabel = null;
         });
     }
 
@@ -99,6 +104,7 @@ export class CommandPaletteView {
     _buildActorTree() {
         this._root = new St.BoxLayout({
             style_class: 'nomon-command-palette',
+            accessible_name: 'Nomon Command Palette',
             orientation: Clutter.Orientation.VERTICAL,
             reactive: true,
             can_focus: true,
@@ -131,6 +137,7 @@ export class CommandPaletteView {
 
         this._searchEntry = new St.Entry({
             style_class: 'nomon-command-search',
+            accessible_name: 'Command search',
             hint_text: 'Type an app, window, math (2+2), unit (10 km to mi), or action…',
             can_focus: true,
             x_expand: true,
@@ -141,12 +148,14 @@ export class CommandPaletteView {
         // Category prefix hint chips
         this._hintsRow = new St.BoxLayout({
             style_class: 'nomon-command-hints-row',
+            accessible_name: 'Category filters',
             orientation: Clutter.Orientation.HORIZONTAL,
             x_expand: true,
         });
         for (const hint of CATEGORY_PREFIX_HINTS) {
             const chip = new St.Button({
                 style_class: 'nomon-command-hint-chip',
+                accessible_name: `Filter by ${hint.label} (${hint.prefix})`,
                 label: `${hint.prefix} ${hint.label}`,
                 can_focus: false,
                 reactive: true,
@@ -195,6 +204,31 @@ export class CommandPaletteView {
         this._emptyBox.add_child(this._emptyTitle);
         this._emptyBox.add_child(this._emptySubtitle);
         this._root.add_child(this._emptyBox);
+
+        // Inline action status feedback bar (success / error)
+        this._statusBar = new St.BoxLayout({
+            style_class: 'nomon-command-status-bar',
+            accessible_name: 'Action status',
+            orientation: Clutter.Orientation.HORIZONTAL,
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._statusIcon = new St.Icon({
+            style_class: 'nomon-command-status-icon',
+            icon_name: 'emblem-ok-symbolic',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._statusLabel = new St.Label({
+            style_class: 'nomon-command-status-label',
+            text: '',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._statusLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        this._statusBar.add_child(this._statusIcon);
+        this._statusBar.add_child(this._statusLabel);
+        this._root.add_child(this._statusBar);
 
         // Footer keyboard legend
         const footer = new St.BoxLayout({
@@ -279,8 +313,7 @@ export class CommandPaletteView {
         this._showHints = Boolean(showCategoryHints);
         this._compactMode = Boolean(compactMode);
 
-        if (this._hintsRow)
-            this._hintsRow.visible = this._showHints;
+        this._syncHintsRowVisibility();
 
         if (this._root) {
             if (this._compactMode)
@@ -288,6 +321,59 @@ export class CommandPaletteView {
             else
                 this._root.remove_style_class_name('nomon-command-palette-compact');
         }
+    }
+
+    setAvailableCategories(categories) {
+        this._availableCategories = Array.isArray(categories)
+            ? new Set(categories)
+            : (categories instanceof Set ? new Set(categories) : null);
+
+        for (const [cat, chip] of this._hintChips.entries())
+            chip.visible = this._availableCategories === null || this._availableCategories.has(cat);
+
+        this._syncHintsRowVisibility();
+    }
+
+    _syncHintsRowVisibility() {
+        if (!this._hintsRow)
+            return;
+        let hasVisibleChip = false;
+        for (const chip of this._hintChips.values()) {
+            if (chip.visible) {
+                hasVisibleChip = true;
+                break;
+            }
+        }
+        this._hintsRow.visible = this._showHints && hasVisibleChip;
+    }
+
+    showStatus({ok = true, message = ''} = {}) {
+        if (!this._statusBar || !this._statusLabel || !this._statusIcon)
+            return;
+
+        const text = typeof message === 'string' && message.trim()
+            ? message.trim()
+            : (ok ? 'Done' : 'Action failed');
+
+        this._statusBar.remove_style_class_name('nomon-command-status-bar-success');
+        this._statusBar.remove_style_class_name('nomon-command-status-bar-error');
+        this._statusBar.add_style_class_name(ok
+            ? 'nomon-command-status-bar-success'
+            : 'nomon-command-status-bar-error');
+
+        this._statusIcon.icon_name = ok ? 'emblem-ok-symbolic' : 'dialog-error-symbolic';
+        this._statusLabel.set_text(text);
+        this._statusBar.accessible_name = ok ? `Success: ${text}` : `Error: ${text}`;
+        this._statusBar.visible = true;
+    }
+
+    clearStatus() {
+        if (!this._statusBar)
+            return;
+        this._statusBar.visible = false;
+        this._statusBar.remove_style_class_name('nomon-command-status-bar-success');
+        this._statusBar.remove_style_class_name('nomon-command-status-bar-error');
+        this._statusLabel?.set_text('');
     }
 
     setActiveCategory(category) {
@@ -309,7 +395,7 @@ export class CommandPaletteView {
         }
     }
 
-    setResults(results = [], {query = ''} = {}) {
+    setResults(results = [], {query = '', parsed = null, activeCategories = null} = {}) {
         if (!this._resultsList)
             return;
 
@@ -321,13 +407,11 @@ export class CommandPaletteView {
             this._selectedIndex = -1;
             this._scrollView.visible = false;
             this._emptyBox.visible = true;
-            if (query && query.trim()) {
-                this._emptyTitle.set_text(`No matches for "${query.trim()}"`);
-                this._emptySubtitle.set_text('Try another term, arithmetic expression, or unit conversion.');
-            } else {
-                this._emptyTitle.set_text('Nomon Command');
-                this._emptySubtitle.set_text('Start typing to launch apps, switch windows, calculate, or run actions.');
-            }
+            const emptyState = resolveCommandEmptyState(parsed ?? query, {
+                activeCategories: activeCategories ?? this._availableCategories,
+            });
+            this._emptyTitle.set_text(emptyState.title);
+            this._emptySubtitle.set_text(emptyState.subtitle);
             return;
         }
 
@@ -345,8 +429,15 @@ export class CommandPaletteView {
     }
 
     _createResultRow(item, index) {
+        const badgeText = item.badge || getCategoryLabel(item.category);
+        const accessibleParts = [item.title];
+        if (item.subtitle)
+            accessibleParts.push(item.subtitle);
+        accessibleParts.push(badgeText);
+
         const row = new St.Button({
             style_class: 'nomon-command-row',
+            accessible_name: accessibleParts.join(', '),
             reactive: true,
             can_focus: false,
             x_expand: true,

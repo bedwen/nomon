@@ -104,6 +104,44 @@ export function rankAndDeduplicateResults(items = [], maxResults = DEFAULT_MAX_R
     return unique.slice(0, limit);
 }
 
+/**
+ * Normalizes a raw action execution return value into a structured feedback
+ * object `{ok, message, keepOpen}`.
+ *
+ * - Structured `{ok: boolean, message?, keepOpen?}` objects are preserved.
+ * - Explicit `false` indicates a failure and keeps the palette open.
+ * - Truthy or `undefined` return values indicate a silent success that closes
+ *   the palette immediately.
+ *
+ * @param {unknown} rawResult
+ * @param {string} [fallbackErrorMessage='Action failed']
+ * @returns {{ok: boolean, message: string, keepOpen: boolean}}
+ */
+export function normalizeExecutionResult(rawResult, fallbackErrorMessage = 'Action failed') {
+    if (rawResult && typeof rawResult === 'object' && typeof rawResult.ok === 'boolean') {
+        const message = typeof rawResult.message === 'string' ? rawResult.message.trim() : '';
+        return {
+            ok: rawResult.ok,
+            message: rawResult.ok ? message : (message || fallbackErrorMessage),
+            keepOpen: rawResult.ok ? Boolean(rawResult.keepOpen) : true,
+        };
+    }
+
+    if (rawResult === false) {
+        return {
+            ok: false,
+            message: fallbackErrorMessage,
+            keepOpen: true,
+        };
+    }
+
+    return {
+        ok: true,
+        message: '',
+        keepOpen: false,
+    };
+}
+
 export class ProviderRegistry {
     constructor() {
         this._providers = new Map();
@@ -163,6 +201,30 @@ export class ProviderRegistry {
      */
     listProviderIds() {
         return Array.from(this._providers.keys());
+    }
+
+    /**
+     * Returns unique category identifiers for all providers that are currently
+     * enabled and available, isolating any `isEnabled()` errors.
+     *
+     * @returns {string[]}
+     */
+    getActiveCategories() {
+        const active = [];
+        const seen = new Set();
+        for (const provider of this._providers.values()) {
+            let enabled = false;
+            try {
+                enabled = Boolean(provider.isEnabled());
+            } catch {
+                enabled = false;
+            }
+            if (!enabled || seen.has(provider.category))
+                continue;
+            seen.add(provider.category);
+            active.push(provider.category);
+        }
+        return active;
     }
 
     /**
