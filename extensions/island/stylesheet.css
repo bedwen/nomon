@@ -2244,6 +2244,11 @@
     color: #78aeed;
 }
 
+.nomon-island-audio-device-btn-active .nomon-island-audio-device-icon,
+.nomon-island-audio-device-btn-active .nomon-island-audio-device-check {
+    color: inherit;
+}
+
 .nomon-island-app-mixer-drawer {
     spacing: 6px;
 }
@@ -2802,6 +2807,11 @@
 
 .nomon-island-theme-light .nomon-island-audio-device-check {
     color: #1c71d8;
+}
+
+.nomon-island-theme-light .nomon-island-audio-device-btn-active .nomon-island-audio-device-icon,
+.nomon-island-theme-light .nomon-island-audio-device-btn-active .nomon-island-audio-device-check {
+    color: inherit;
 }
 
 .nomon-island-theme-light .nomon-island-app-mixer-row {

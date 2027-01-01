@@ -420,7 +420,7 @@ function cloneSettingValue(value) {
  */
 export function buildBackupPayload(
     extensionSnapshots = [],
-    {exportedAt = new Date().toISOString(), theme = null, enabledExtensions = null} = {}
+    {exportedAt = new Date().toISOString(), theme = null, appearance = null, enabledExtensions = null} = {}
 ) {
     const sorted = Array.isArray(extensionSnapshots)
         ? [...extensionSnapshots]
@@ -459,8 +459,14 @@ export function buildBackupPayload(
         extensions,
     };
 
-    if (isPlainObject(theme))
-        payload.theme = normalizeThemeConfig(theme);
+    const rawAppearance = isPlainObject(appearance)
+        ? appearance
+        : (isPlainObject(theme) ? theme : null);
+    if (rawAppearance) {
+        const normalizedAppearance = normalizeThemeConfig(rawAppearance);
+        payload.appearance = normalizedAppearance;
+        payload.theme = normalizedAppearance;
+    }
 
     if (Array.isArray(enabledExtensions)) {
         payload.enabledExtensions = [...new Set(
@@ -532,10 +538,17 @@ export function parseBackupJson(rawText) {
         extensions: cleanExtensions,
     };
 
-    if (isPlainObject(parsed.theme))
-        payload.theme = normalizeThemeConfig(parsed.theme);
-    else if (parsed.theme === null)
+    const rawAppearance = isPlainObject(parsed.appearance)
+        ? parsed.appearance
+        : (isPlainObject(parsed.theme) ? parsed.theme : null);
+    if (rawAppearance) {
+        const normalizedAppearance = normalizeThemeConfig(rawAppearance);
+        payload.appearance = normalizedAppearance;
+        payload.theme = normalizedAppearance;
+    } else if (parsed.appearance === null || parsed.theme === null) {
+        payload.appearance = null;
         payload.theme = null;
+    }
 
     if (Array.isArray(parsed.enabledExtensions)) {
         payload.enabledExtensions = [...new Set(
@@ -692,7 +705,7 @@ function toSchemaMap(installedSchemas) {
 export function planSettingsRestore(
     payload,
     installedSchemas,
-    {includeCustomCommands = false, currentTheme = null, extensions = null} = {}
+    {includeCustomCommands = false, currentTheme = null, currentAppearance = null, extensions = null} = {}
 ) {
     const allowCustomCommands = includeCustomCommands === true;
     const schemaMap = toSchemaMap(installedSchemas);
@@ -834,9 +847,15 @@ export function planSettingsRestore(
     }
 
     let themeUpdate = null;
-    if (isPlainObject(payload?.theme)) {
-        const incoming = normalizeThemeConfig(payload.theme);
-        const current = isPlainObject(currentTheme) ? normalizeThemeConfig(currentTheme) : null;
+    const rawIncomingAppearance = isPlainObject(payload?.appearance)
+        ? payload.appearance
+        : (isPlainObject(payload?.theme) ? payload.theme : null);
+    const rawCurrentAppearance = isPlainObject(currentAppearance)
+        ? currentAppearance
+        : (isPlainObject(currentTheme) ? currentTheme : null);
+    if (rawIncomingAppearance) {
+        const incoming = normalizeThemeConfig(rawIncomingAppearance);
+        const current = rawCurrentAppearance ? normalizeThemeConfig(rawCurrentAppearance) : null;
         const changed = current === null || JSON.stringify(current) !== JSON.stringify(incoming);
         themeUpdate = {current, incoming, changed};
     }
@@ -890,6 +909,7 @@ export function planSettingsRestore(
         applicableExtensions,
         skippedExtensions,
         themeUpdate,
+        appearanceUpdate: themeUpdate,
         enabledExtensionsPlan,
         summary: {
             totalInBackup: uuids.length,
@@ -903,6 +923,7 @@ export function planSettingsRestore(
             invalidValueCount,
             detectedCommandsCount: detectedCommands.length,
             themeChanged: Boolean(themeUpdate?.changed),
+            appearanceChanged: Boolean(themeUpdate?.changed),
             enabledToEnableCount: enabledExtensionsPlan?.toEnable?.length ?? 0,
             enabledToDisableCount: enabledExtensionsPlan?.toDisable?.length ?? 0,
         },
@@ -964,7 +985,7 @@ export function formatRestorePreviewSummary(plan) {
     if (otherSkippedKeys > 0)
         notes.push(`${otherSkippedKeys} unknown or incompatible ${otherSkippedKeys === 1 ? 'key' : 'keys'} skipped`);
 
-    if (plan?.themeUpdate?.changed)
+    if (plan?.appearanceUpdate?.changed || plan?.themeUpdate?.changed)
         lines.push('Appearance theme configuration will be updated.');
 
     if (plan?.enabledExtensionsPlan?.changed) {
@@ -993,7 +1014,7 @@ export function formatRestorePreviewSummary(plan) {
 export function formatRestoreResultToast(result) {
     const updatedKeys = result?.updatedKeys ?? 0;
     const updatedExts = result?.updatedExtensions ?? 0;
-    const themeApplied = result?.themeApplied === true;
+    const themeApplied = result?.themeApplied === true || result?.appearanceApplied === true;
     const enabledChangedCount = result?.enabledChangedCount ?? 0;
     const skippedTotal = (result?.skippedExtensionsCount ?? 0) + (result?.skippedKeysCount ?? 0);
     const failedKeys = (result?.failedKeys ?? 0) + (result?.enabledFailedCount ?? 0);

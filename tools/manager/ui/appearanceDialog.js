@@ -100,23 +100,38 @@ function createColorPickerControl({scope, initialHex, title, onColorPicked}) {
         }
     }
 
-    const commitEntry = () => {
+    let lastHex = normalizeHexColor(initialHex, '#0a0a0c');
+
+    const commitEntry = (forceEmit = false) => {
         const normalized = normalizeHexColor(entry.get_text(), null);
         if (normalized) {
             entry.remove_css_class('error');
-            onColorPicked(normalized);
+            if (entry.get_text().toLowerCase() !== normalized)
+                entry.set_text(normalized);
+            if (forceEmit || normalized !== lastHex) {
+                lastHex = normalized;
+                onColorPicked(normalized);
+            }
         } else {
             entry.add_css_class('error');
         }
     };
 
-    scope.connect(entry, 'activate', commitEntry);
+    scope.connect(entry, 'activate', () => commitEntry(true));
+    if (typeof Gtk.EventControllerFocus === 'function') {
+        const focusController = new Gtk.EventControllerFocus();
+        scope.connect(focusController, 'leave', () => commitEntry(false));
+        entry.add_controller(focusController);
+    }
     scope.connect(entry, 'changed', () => {
         const raw = entry.get_text().trim();
         const normalized = normalizeHexColor(raw, null);
-        if (normalized && (raw.length === 7 || (raw.length === 6 && !raw.startsWith('#')))) {
+        if (normalized) {
             entry.remove_css_class('error');
-            onColorPicked(normalized);
+            if (raw.length === 7 || (raw.length === 6 && !raw.startsWith('#'))) {
+                lastHex = normalized;
+                onColorPicked(normalized);
+            }
         }
     });
 
@@ -126,6 +141,7 @@ function createColorPickerControl({scope, initialHex, title, onColorPicked}) {
         widget: box,
         setHex(hex) {
             const clean = normalizeHexColor(hex, '#0a0a0c');
+            lastHex = clean;
             if (entry.get_text().toLowerCase() !== clean)
                 entry.set_text(clean);
             entry.remove_css_class('error');
@@ -228,7 +244,8 @@ function buildLivePreviewCard() {
  * @param {object} options.gnomeTheme
  * @param {(patch: object) => void} options.onUpdateConfig
  * @param {() => void} options.onResetConfig
- * @returns {{update: Function, close: Function}}
+ * @param {() => void} [options.onClosed]
+ * @returns {{dialog: object, update: Function, close: Function}}
  */
 export function showAppearanceDialog(parentWindow, {
     tracker,
@@ -237,6 +254,7 @@ export function showAppearanceDialog(parentWindow, {
     gnomeTheme,
     onUpdateConfig,
     onResetConfig,
+    onClosed = null,
 }) {
     const dialogScope = tracker ? tracker.createScope() : new ResourceTracker();
     let currentConfig = normalizeThemeConfig(config);
@@ -431,28 +449,32 @@ export function showAppearanceDialog(parentWindow, {
             syncRow.active = syncing;
             syncRow.subtitle = formatGnomeSummary(nextGnome);
 
+            surfaceGroup.visible = !syncing;
             surfaceGroup.sensitive = !syncing;
+            accentGroup.visible = !syncing;
             accentGroup.sensitive = !syncing;
 
             modeRow.selected = indexOfOption(MODE_OPTIONS, currentConfig.mode);
             surfacePresetRow.selected = indexOfOption(SURFACE_OPTIONS, currentConfig.surfacePreset);
             const isCustomSurface = !syncing && currentConfig.surfacePreset === THEME_SURFACE_PRESETS.CUSTOM;
+            customSurfaceRow.visible = isCustomSurface;
             customSurfaceRow.sensitive = isCustomSurface;
             surfacePicker.setSensitive(isCustomSurface);
             surfacePicker.setHex(currentConfig.customSurfaceHex);
 
             accentModeRow.selected = indexOfOption(ACCENT_MODE_OPTIONS, currentConfig.accentMode);
             const isPresetAccent = !syncing && currentConfig.accentMode === THEME_ACCENT_MODES.PRESET;
-            swatchRow.sensitive = isPresetAccent;
+            swatchRow.sensitive = !syncing;
             for (const [id, btn] of swatchButtons.entries()) {
-                btn.sensitive = isPresetAccent;
-                if (id === currentConfig.accentPreset)
+                btn.sensitive = !syncing;
+                if (isPresetAccent && id === currentConfig.accentPreset)
                     btn.add_css_class('nomon-manager-swatch-btn-active');
                 else
                     btn.remove_css_class('nomon-manager-swatch-btn-active');
             }
 
             const isCustomAccent = !syncing && currentConfig.accentMode === THEME_ACCENT_MODES.CUSTOM;
+            customAccentRow.visible = isCustomAccent;
             customAccentRow.sensitive = isCustomAccent;
             accentPicker.setSensitive(isCustomAccent);
             accentPicker.setHex(currentConfig.customAccentHex);
@@ -468,6 +490,14 @@ export function showAppearanceDialog(parentWindow, {
 
     syncControls(currentConfig, resolvedTheme, gnomeTheme);
 
+    const handleClosed = () => {
+        if (closed)
+            return;
+        closed = true;
+        dialogScope.dispose();
+        onClosed?.();
+    };
+
     let dialog = null;
     if (Adw.Dialog) {
         dialog = new Adw.Dialog({
@@ -477,10 +507,7 @@ export function showAppearanceDialog(parentWindow, {
             can_close: true,
             child: toolbarView,
         });
-        dialogScope.connect(dialog, 'closed', () => {
-            closed = true;
-            dialogScope.dispose();
-        });
+        dialogScope.connect(dialog, 'closed', handleClosed);
         dialog.present(parentWindow);
     } else {
         dialog = new Adw.Window({
@@ -492,8 +519,7 @@ export function showAppearanceDialog(parentWindow, {
             content: toolbarView,
         });
         dialogScope.connect(dialog, 'close-request', () => {
-            closed = true;
-            dialogScope.dispose();
+            handleClosed();
             return false;
         });
         dialog.present();
@@ -505,9 +531,8 @@ export function showAppearanceDialog(parentWindow, {
         close() {
             if (closed)
                 return;
-            closed = true;
             dialog?.close?.();
-            dialogScope.dispose();
+            handleClosed();
         },
     };
 }
