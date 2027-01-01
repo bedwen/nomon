@@ -134,6 +134,12 @@ import {
     formatColorRgb,
     parseCssColor,
 } from '../extensions/clip/logic/colorFormatLogic.js';
+import {
+    PALETTE_FOCUS_TARGETS,
+    flushPendingSearchQuery,
+    resolveNextPaletteFocusTarget,
+    resolveRowActionFocusStep,
+} from '../extensions/clip/logic/paletteFocusLogic.js';
 
 describe('Nomon Clip - privacyFilter', () => {
     test('detects password-manager MIME hints and ignored WM_CLASS entries', () => {
@@ -3268,5 +3274,214 @@ describe('Nomon Clip - Pre-Generated Thumbnails, Deferred Hydration & Keyed Row 
             monitorSrc.includes('saveThumbnailFromBytes'),
             'ClipboardMonitorService must generate thumbnails only when persist-history is enabled and incognito is off'
         );
+    });
+});
+
+describe('Nomon Clip - Unified Keyboard Focus Cycle & Synchronous Search Flush', () => {
+    test('resolveNextPaletteFocusTarget cycles forward and backward across top-bar controls, tabs, and row actions', () => {
+        assertDeepEqual(PALETTE_FOCUS_TARGETS, ['search', 'incognito', 'clear', 'tab', 'rowActions']);
+
+        // Forward cycle with focusable row actions
+        const forwardWithActions = [];
+        let cursor = 'search';
+        for (let i = 0; i < 5; i++) {
+            cursor = resolveNextPaletteFocusTarget(cursor, 'forward', {hasRowActions: true});
+            forwardWithActions.push(cursor);
+        }
+        assertDeepEqual(forwardWithActions, ['incognito', 'clear', 'tab', 'rowActions', 'search']);
+
+        // Exact reverse (Shift+Tab) with focusable row actions
+        const backwardWithActions = [];
+        cursor = 'search';
+        for (let i = 0; i < 5; i++) {
+            cursor = resolveNextPaletteFocusTarget(cursor, 'backward', {hasRowActions: true});
+            backwardWithActions.push(cursor);
+        }
+        assertDeepEqual(backwardWithActions, ['rowActions', 'tab', 'clear', 'incognito', 'search']);
+
+        // Forward cycle when list is empty or selected row has no focusable actions
+        const forwardNoActions = [];
+        cursor = 'search';
+        for (let i = 0; i < 4; i++) {
+            cursor = resolveNextPaletteFocusTarget(cursor, 'forward', {hasRowActions: false});
+            forwardNoActions.push(cursor);
+        }
+        assertDeepEqual(forwardNoActions, ['incognito', 'clear', 'tab', 'search']);
+
+        // Exact reverse (Shift+Tab) when list is empty or selected row has no focusable actions
+        const backwardNoActions = [];
+        cursor = 'search';
+        for (let i = 0; i < 4; i++) {
+            cursor = resolveNextPaletteFocusTarget(cursor, 'backward', {hasRowActions: false});
+            backwardNoActions.push(cursor);
+        }
+        assertDeepEqual(backwardNoActions, ['tab', 'clear', 'incognito', 'search']);
+
+        // Leaving rowActions after list becomes empty or actions disappear
+        assertEqual(resolveNextPaletteFocusTarget('rowActions', 'forward', {hasRowActions: false}), 'search');
+        assertEqual(resolveNextPaletteFocusTarget('rowActions', 'backward', {hasRowActions: false}), 'tab');
+
+        // Unknown or null targets safely recover to search
+        assertEqual(resolveNextPaletteFocusTarget('unknown', 'forward', {hasRowActions: true}), 'search');
+        assertEqual(resolveNextPaletteFocusTarget(null, 'backward', {hasRowActions: false}), 'search');
+    });
+
+    test('resolveRowActionFocusStep navigates within selected row actions and exits cleanly to search or tab', () => {
+        // Multi-button row forward
+        assertDeepEqual(resolveRowActionFocusStep(0, 3, 'forward'), {target: 'rowAction', index: 1});
+        assertDeepEqual(resolveRowActionFocusStep(1, 3, 'forward'), {target: 'rowAction', index: 2});
+        assertDeepEqual(resolveRowActionFocusStep(2, 3, 'forward'), {target: 'search', index: -1});
+
+        // Multi-button row backward
+        assertDeepEqual(resolveRowActionFocusStep(2, 3, 'backward'), {target: 'rowAction', index: 1});
+        assertDeepEqual(resolveRowActionFocusStep(1, 3, 'backward'), {target: 'rowAction', index: 0});
+        assertDeepEqual(resolveRowActionFocusStep(0, 3, 'backward'), {target: 'tab', index: -1});
+
+        // Single-button row
+        assertDeepEqual(resolveRowActionFocusStep(0, 1, 'forward'), {target: 'search', index: -1});
+        assertDeepEqual(resolveRowActionFocusStep(0, 1, 'backward'), {target: 'tab', index: -1});
+
+        // Empty or invalid action count/index
+        assertDeepEqual(resolveRowActionFocusStep(0, 0, 'forward'), {target: 'search', index: -1});
+        assertDeepEqual(resolveRowActionFocusStep(0, 0, 'backward'), {target: 'tab', index: -1});
+        assertDeepEqual(resolveRowActionFocusStep(-1, 3, 'forward'), {target: 'search', index: -1});
+        assertDeepEqual(resolveRowActionFocusStep(5, 3, 'backward'), {target: 'tab', index: -1});
+    });
+
+    test('flushPendingSearchQuery cancels pending debounce and updates filtered items synchronously before shortcuts', () => {
+        const allItems = [
+            {id: 'stale-first', kind: 'text', text: 'Alpha notes', preview: 'Alpha notes', pinned: false},
+            {id: 'fresh-match', kind: 'text', text: 'Vienna train ticket', preview: 'Vienna train ticket', pinned: false},
+        ];
+        const searchCache = new ClipSearchCache();
+        let visibleItems = searchCache.filter(allItems, {query: '', tab: 'all'});
+        let selectedIndex = 0;
+        let queryText = '';
+        let pendingTimerId = 0;
+        let cancelCount = 0;
+        let queryCallbackCount = 0;
+
+        const scheduleSearch = text => {
+            queryText = text;
+            pendingTimerId = 101;
+        };
+        const applyQuery = query => {
+            queryCallbackCount++;
+            visibleItems = searchCache.filter(allItems, {query, tab: 'all'});
+            selectedIndex = Math.min(selectedIndex, Math.max(0, visibleItems.length - 1));
+        };
+
+        // 1. User types "Vienna" (50 ms debounce pending); before timer fires, Enter/Ctrl+P/etc. runs
+        scheduleSearch('Vienna');
+        assertEqual(visibleItems[selectedIndex].id, 'stale-first', 'Before flush, list still holds stale item');
+
+        const flushed = flushPendingSearchQuery({
+            isPending: Boolean(pendingTimerId),
+            cancel: () => {
+                cancelCount++;
+                pendingTimerId = 0;
+            },
+            isActive: () => true,
+            getQuery: () => queryText,
+            onQueryChanged: applyQuery,
+        });
+
+        assertEqual(flushed, true, 'Pending search must flush synchronously');
+        assertEqual(pendingTimerId, 0, 'Pending debounce timer must be cleared');
+        assertEqual(cancelCount, 1, 'Cancel callback must run exactly once');
+        assertEqual(queryCallbackCount, 1, 'onQueryChanged must run synchronously once');
+        assertEqual(visibleItems.length, 1);
+        assertEqual(visibleItems[selectedIndex].id, 'fresh-match', 'Shortcut must target the freshly filtered item');
+
+        // 2. Subsequent flush when nothing is pending is a no-op
+        const secondFlush = flushPendingSearchQuery({
+            isPending: Boolean(pendingTimerId),
+            cancel: () => {
+                cancelCount++;
+            },
+            isActive: () => true,
+            getQuery: () => queryText,
+            onQueryChanged: applyQuery,
+        });
+        assertEqual(secondFlush, false);
+        assertEqual(cancelCount, 1);
+        assertEqual(queryCallbackCount, 1);
+
+        // 3. Pending query matches zero items -> fresh list is empty so shortcut acts on nothing
+        scheduleSearch('no-matching-clip');
+        const emptyFlushed = flushPendingSearchQuery({
+            isPending: Boolean(pendingTimerId),
+            cancel: () => {
+                cancelCount++;
+                pendingTimerId = 0;
+            },
+            isActive: () => true,
+            getQuery: () => queryText,
+            onQueryChanged: applyQuery,
+        });
+        assertEqual(emptyFlushed, true);
+        assertEqual(visibleItems.length, 0, 'Fresh filtered list must be empty');
+        assertEqual(visibleItems[selectedIndex], undefined, 'Shortcut must not target any stale item');
+
+        // 4. Inactive/disposed view cancels timer without invoking onQueryChanged
+        scheduleSearch('Alpha');
+        const inactiveFlush = flushPendingSearchQuery({
+            isPending: Boolean(pendingTimerId),
+            cancel: () => {
+                cancelCount++;
+                pendingTimerId = 0;
+            },
+            isActive: () => false,
+            getQuery: () => queryText,
+            onQueryChanged: applyQuery,
+        });
+        assertEqual(inactiveFlush, false);
+        assertEqual(pendingTimerId, 0);
+        assertEqual(queryCallbackCount, 2, 'Inactive view must not invoke onQueryChanged');
+    });
+
+    test('ClipPaletteView wires top-bar focus cycle and flushes pending search before all item shortcuts', async () => {
+        const [viewSrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/clip/ui/clipPaletteView.js'),
+            readTextFile('extensions/clip/stylesheet.css'),
+        ]);
+
+        // Both top-bar icon buttons must be focusable and use the existing focus ring style
+        const incognitoIdx = viewSrc.indexOf('this._incognitoBtn = new St.Button({');
+        const clearIdx = viewSrc.indexOf('this._clearBtn = new St.Button({');
+        assert(incognitoIdx !== -1 && clearIdx !== -1, 'Top-bar buttons must exist in ClipPaletteView');
+        const incognitoBlock = viewSrc.slice(incognitoIdx, incognitoIdx + 320);
+        const clearBlock = viewSrc.slice(clearIdx, clearIdx + 320);
+        assert(incognitoBlock.includes('can_focus: true'), '_incognitoBtn must set can_focus: true');
+        assert(clearBlock.includes('can_focus: true'), '_clearBtn must set can_focus: true');
+        assert(cssSrc.includes('.nomon-clip-icon-btn:focus'), 'stylesheet.css must define .nomon-clip-icon-btn:focus');
+
+        // Top-bar buttons and row actions must wire key-press-event and use paletteFocusLogic helpers
+        assert(
+            viewSrc.includes("from '../logic/paletteFocusLogic.js'") &&
+            viewSrc.includes('resolveNextPaletteFocusTarget(') &&
+            viewSrc.includes('resolveRowActionFocusStep(') &&
+            viewSrc.includes("this._onHeaderButtonKeyPress('incognito', event)") &&
+            viewSrc.includes("this._onHeaderButtonKeyPress('clear', event)") &&
+            viewSrc.includes('this._onRowActionKeyPress(entry, btn, event)'),
+            'ClipPaletteView must wire top-bar and row-action focus cycle via paletteFocusLogic'
+        );
+
+        // 50 ms search debounce preserved and flushed synchronously before all 9 item-targeting shortcut branches
+        assert(viewSrc.includes('const SEARCH_DEBOUNCE_MS = 50;'), '50 ms search debounce must be preserved');
+        assert(viewSrc.includes('flushPendingSearchQuery({'), '_flushPendingSearch must delegate to flushPendingSearchQuery');
+
+        const onKeyPressStart = viewSrc.indexOf('_onKeyPress(event) {');
+        const onKeyPressEnd = viewSrc.indexOf('_destroy() {', onKeyPressStart);
+        assert(onKeyPressStart !== -1 && onKeyPressEnd !== -1, '_onKeyPress method must exist');
+        const onKeyPressSrc = viewSrc.slice(onKeyPressStart, onKeyPressEnd);
+        const flushCalls = onKeyPressSrc.match(/this\._flushPendingSearch\(\);/g) ?? [];
+        assertEqual(flushCalls.length, 9, '_onKeyPress must flush pending search before all 9 item-targeting shortcut branches');
+
+        // Inline edit mode guard must remain before all item shortcuts and search flushes
+        const editGuardIdx = onKeyPressSrc.indexOf("if (this._panelMode === 'edit')");
+        const firstFlushIdx = onKeyPressSrc.indexOf('this._flushPendingSearch();');
+        assert(editGuardIdx !== -1 && firstFlushIdx !== -1 && editGuardIdx < firstFlushIdx,
+            'Inline edit mode guard must precede all item shortcuts and search flushes');
     });
 });

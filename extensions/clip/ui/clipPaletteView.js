@@ -50,6 +50,11 @@ import {
     computePaletteRect,
 } from '../logic/paletteGeometry.js';
 import {
+    flushPendingSearchQuery,
+    resolveNextPaletteFocusTarget,
+    resolveRowActionFocusStep,
+} from '../logic/paletteFocusLogic.js';
+import {
     computeRowReconciliationPlan,
     computeRowSignature,
     shouldResetScrollPosition,
@@ -271,7 +276,7 @@ export class ClipPaletteView {
         this._incognitoBtn = new St.Button({
             style_class: 'nomon-clip-icon-btn',
             accessible_name: 'Toggle incognito mode',
-            can_focus: false,
+            can_focus: true,
             reactive: true,
             y_align: Clutter.ActorAlign.CENTER,
             child: new St.Icon({icon_name: 'security-high-symbolic', icon_size: 14}),
@@ -651,12 +656,14 @@ export class ClipPaletteView {
             this._onSearchKeyPress(event));
         this._tracker.connect(this._root, 'key-press-event', (_actor, event) =>
             this._onKeyPress(event));
-        this._tracker.connect(this._incognitoBtn, 'clicked', () => {
-            this._setClearArmed(false);
-            this._callbacks.onToggleIncognito?.();
-        });
+        this._tracker.connect(this._incognitoBtn, 'clicked', () =>
+            this._onIncognitoClicked());
+        this._tracker.connect(this._incognitoBtn, 'key-press-event', (_actor, event) =>
+            this._onHeaderButtonKeyPress('incognito', event));
         this._tracker.connect(this._clearBtn, 'clicked', () =>
             this._onClearClicked());
+        this._tracker.connect(this._clearBtn, 'key-press-event', (_actor, event) =>
+            this._onHeaderButtonKeyPress('clear', event));
 
         observeStageScaleFactor(this._tracker, {
             St,
@@ -800,6 +807,16 @@ export class ClipPaletteView {
         });
     }
 
+    _flushPendingSearch() {
+        return flushPendingSearchQuery({
+            isPending: Boolean(this._searchDebounceId),
+            cancel: () => this._cancelSearchDebounce(),
+            isActive: () => !this._tracker.disposed && this._visible,
+            getQuery: () => this._searchEntry?.get_text?.() ?? '',
+            onQueryChanged: query => this._callbacks.onQueryChanged?.(query),
+        });
+    }
+
     _setClearArmed(armed) {
         if (this._clearArmTimerId) {
             this._tracker.removeSource(this._clearArmTimerId);
@@ -832,6 +849,11 @@ export class ClipPaletteView {
         }
     }
 
+    _onIncognitoClicked() {
+        this._setClearArmed(false);
+        this._callbacks.onToggleIncognito?.();
+    }
+
     _onClearClicked() {
         if (!this._clearArmed) {
             this._setClearArmed(true);
@@ -847,21 +869,53 @@ export class ClipPaletteView {
         this._callbacks.onTabChanged?.(tabId);
     }
 
-    _focusSearchEntry() {
-        try {
-            this._searchEntry?.grab_key_focus();
-        } catch {
-            // Headless safety
+    _focusActor(actor, fallback = null) {
+        if (!actor) {
+            fallback?.();
+            return false;
         }
+        try {
+            actor.grab_key_focus();
+            return true;
+        } catch {
+            fallback?.();
+            return false;
+        }
+    }
+
+    _focusSearchEntry() {
+        this._focusActor(this._searchEntry);
     }
 
     _focusActiveTab() {
         const activeBtn = this._chipButtons.get(this._activeTab) ?? this._tabButtons[0];
-        try {
-            activeBtn?.grab_key_focus();
-        } catch {
-            // Headless safety
+        this._focusActor(activeBtn, () => this._focusSearchEntry());
+    }
+
+    _focusPaletteTarget(target, {fromDirection = 'forward'} = {}) {
+        if (target === 'incognito') {
+            this._focusActor(this._incognitoBtn, () => this._focusSearchEntry());
+            return;
         }
+        if (target === 'clear') {
+            this._focusActor(this._clearBtn, () => this._focusSearchEntry());
+            return;
+        }
+        if (target === 'tab') {
+            this._focusActiveTab();
+            return;
+        }
+        if (target === 'rowActions') {
+            this._focusSelectedRowActions({last: fromDirection === 'backward'});
+            return;
+        }
+        this._focusSearchEntry();
+    }
+
+    _advanceFocus(currentTarget, direction = 'forward') {
+        const hasRowActions = this._getSelectedRowFocusableActions().length > 0;
+        const nextTarget = resolveNextPaletteFocusTarget(currentTarget, direction, {hasRowActions});
+        this._focusPaletteTarget(nextTarget, {fromDirection: direction});
     }
 
     _cachedPathToFileUri(imagePath) {
@@ -1996,6 +2050,8 @@ export class ClipPaletteView {
                 );
                 this._syncRowActionVisibility(entry);
             });
+            rowScope.connect(btn, 'key-press-event', (_actor, event) =>
+                this._onRowActionKeyPress(entry, btn, event));
         }
 
         row.add_child(actions);
@@ -2014,23 +2070,25 @@ export class ClipPaletteView {
             entry.pinIndicator.visible = Boolean(entry.item?.pinned) && !isActive;
     }
 
-    _focusSelectedRowActions() {
+    _getSelectedRowFocusableActions() {
+        if (this._items.length === 0)
+            return [];
+        this._ensureRowRendered(this._selectedIndex);
         const entry = this._renderedEntries[this._selectedIndex];
-        if (!entry || entry.scope.disposed) {
-            this._focusSearchEntry();
-            return;
-        }
+        if (!entry || entry.scope.disposed)
+            return [];
         this._syncRowActionVisibility(entry);
-        const firstFocusable = entry.actionButtons.find(btn => btn && btn.visible && btn.can_focus);
-        if (!firstFocusable) {
+        return entry.actionButtons.filter(btn => btn && btn.visible && btn.can_focus);
+    }
+
+    _focusSelectedRowActions({last = false} = {}) {
+        const focusable = this._getSelectedRowFocusableActions();
+        if (focusable.length === 0) {
             this._focusSearchEntry();
             return;
         }
-        try {
-            firstFocusable.grab_key_focus();
-        } catch {
-            this._focusSearchEntry();
-        }
+        const targetBtn = last ? focusable[focusable.length - 1] : focusable[0];
+        this._focusActor(targetBtn, () => this._focusSearchEntry());
     }
 
     _scrollSelectedIntoView() {
@@ -2073,19 +2131,68 @@ export class ClipPaletteView {
             return Clutter.EVENT_PROPAGATE;
 
         const sym = event.get_key_symbol();
+        const state = event.get_state();
+        const shift = Boolean(state & Clutter.ModifierType.SHIFT_MASK);
         if (sym === Clutter.KEY_Tab || sym === Clutter.KEY_ISO_Left_Tab) {
-            this._focusActiveTab();
+            if (this._panelMode === 'edit')
+                return Clutter.EVENT_PROPAGATE;
+            const direction = (sym === Clutter.KEY_ISO_Left_Tab || shift) ? 'backward' : 'forward';
+            this._advanceFocus('search', direction);
             return Clutter.EVENT_STOP;
         }
 
         return this._onKeyPress(event);
     }
 
-    _onTabKeyPress(tabIndex, event) {
-        if (!this._visible)
+    _onHeaderButtonKeyPress(targetId, event) {
+        if (!this._visible || this._panelMode === 'edit')
             return Clutter.EVENT_PROPAGATE;
 
         const sym = event.get_key_symbol();
+        const state = event.get_state();
+        const ctrl = Boolean(state & Clutter.ModifierType.CONTROL_MASK);
+        const shift = Boolean(state & Clutter.ModifierType.SHIFT_MASK);
+        const alt = Boolean(state & Clutter.ModifierType.MOD1_MASK);
+        const superMod = Boolean(state & Clutter.ModifierType.SUPER_MASK);
+
+        if (sym === Clutter.KEY_Tab || sym === Clutter.KEY_ISO_Left_Tab) {
+            const direction = (sym === Clutter.KEY_ISO_Left_Tab || shift) ? 'backward' : 'forward';
+            this._advanceFocus(targetId, direction);
+            return Clutter.EVENT_STOP;
+        }
+
+        if (sym === Clutter.KEY_Escape) {
+            if (this._clearArmed) {
+                this._setClearArmed(false);
+                return Clutter.EVENT_STOP;
+            }
+            if (this._panelMode !== null) {
+                this._closeDetailPanel(true);
+                return Clutter.EVENT_STOP;
+            }
+            this._callbacks.onDismiss?.();
+            return Clutter.EVENT_STOP;
+        }
+
+        if (!ctrl && !alt && !superMod &&
+            (sym === Clutter.KEY_Return || sym === Clutter.KEY_KP_Enter || sym === Clutter.KEY_space)) {
+            if (targetId === 'incognito')
+                this._onIncognitoClicked();
+            else if (targetId === 'clear')
+                this._onClearClicked();
+            return Clutter.EVENT_STOP;
+        }
+
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    _onTabKeyPress(tabIndex, event) {
+        if (!this._visible || this._panelMode === 'edit')
+            return Clutter.EVENT_PROPAGATE;
+
+        const sym = event.get_key_symbol();
+        const state = event.get_state();
+        const shift = Boolean(state & Clutter.ModifierType.SHIFT_MASK);
         if (sym === Clutter.KEY_Right || sym === Clutter.KEY_Left ||
             sym === Clutter.KEY_Home || sym === Clutter.KEY_End) {
             const dir = sym === Clutter.KEY_Right
@@ -2099,23 +2206,15 @@ export class ClipPaletteView {
             const targetTab = FILTER_TABS[nextIdx];
             const targetBtn = this._tabButtons[nextIdx];
             if (targetTab && targetBtn) {
-                try {
-                    targetBtn.grab_key_focus();
-                } catch {
-                    // Headless safety
-                }
+                this._focusActor(targetBtn);
                 this._activateTab(targetTab.id);
             }
             return Clutter.EVENT_STOP;
         }
 
-        if (sym === Clutter.KEY_Tab) {
-            this._focusSelectedRowActions();
-            return Clutter.EVENT_STOP;
-        }
-
-        if (sym === Clutter.KEY_ISO_Left_Tab) {
-            this._focusSearchEntry();
+        if (sym === Clutter.KEY_Tab || sym === Clutter.KEY_ISO_Left_Tab) {
+            const direction = (sym === Clutter.KEY_ISO_Left_Tab || shift) ? 'backward' : 'forward';
+            this._advanceFocus('tab', direction);
             return Clutter.EVENT_STOP;
         }
 
@@ -2123,6 +2222,30 @@ export class ClipPaletteView {
             const targetTab = FILTER_TABS[tabIndex];
             if (targetTab)
                 this._activateTab(targetTab.id);
+            return Clutter.EVENT_STOP;
+        }
+
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    _onRowActionKeyPress(entry, btn, event) {
+        if (!this._visible || this._panelMode === 'edit')
+            return Clutter.EVENT_PROPAGATE;
+
+        const sym = event.get_key_symbol();
+        const state = event.get_state();
+        const shift = Boolean(state & Clutter.ModifierType.SHIFT_MASK);
+        if (sym === Clutter.KEY_Tab || sym === Clutter.KEY_ISO_Left_Tab) {
+            const direction = (sym === Clutter.KEY_ISO_Left_Tab || shift) ? 'backward' : 'forward';
+            const focusable = entry && !entry.scope.disposed
+                ? entry.actionButtons.filter(actionBtn => actionBtn && actionBtn.visible && actionBtn.can_focus)
+                : [];
+            const currentIdx = focusable.indexOf(btn);
+            const step = resolveRowActionFocusStep(currentIdx, focusable.length, direction);
+            if (step.target === 'rowAction' && focusable[step.index])
+                this._focusActor(focusable[step.index], () => this._focusSearchEntry());
+            else
+                this._focusPaletteTarget(step.target, {fromDirection: direction});
             return Clutter.EVENT_STOP;
         }
 
@@ -2188,6 +2311,7 @@ export class ClipPaletteView {
         if (ctrl && !alt && !superMod) {
             const quickDigit = QUICK_SELECT_KEY_DIGITS.get(sym);
             if (quickDigit !== undefined) {
+                this._flushPendingSearch();
                 const targetIndex = resolveQuickSelectIndex(quickDigit, this._items.length);
                 if (targetIndex !== -1) {
                     this._setClearArmed(false);
@@ -2200,69 +2324,93 @@ export class ClipPaletteView {
                 return Clutter.EVENT_STOP;
             }
 
-            if (sym === Clutter.KEY_space && this._items.length > 0) {
-                const item = this._items[this._selectedIndex];
-                if (item)
-                    this._togglePreviewPanel(item);
+            if (sym === Clutter.KEY_space) {
+                this._flushPendingSearch();
+                if (this._items.length > 0) {
+                    const item = this._items[this._selectedIndex];
+                    if (item)
+                        this._togglePreviewPanel(item);
+                }
                 return Clutter.EVENT_STOP;
             }
         }
 
-        if (sym === Clutter.KEY_F2 && this._items.length > 0) {
-            const item = this._items[this._selectedIndex];
-            if (item && isEditableClipKind(item.kind))
-                this._openEditPanel(item);
-            return Clutter.EVENT_STOP;
-        }
-
-        if (sym === Clutter.KEY_Down && this._items.length > 0) {
-            const nextIndex = Math.min(this._items.length - 1, this._selectedIndex + 1);
-            if (nextIndex !== this._selectedIndex) {
-                this._selectedIndex = nextIndex;
-                this._syncSelectionClasses();
-                if (this._panelMode === 'preview')
-                    this._openPreviewPanel(this._items[this._selectedIndex]);
+        if (sym === Clutter.KEY_F2) {
+            this._flushPendingSearch();
+            if (this._items.length > 0) {
+                const item = this._items[this._selectedIndex];
+                if (item && isEditableClipKind(item.kind))
+                    this._openEditPanel(item);
             }
             return Clutter.EVENT_STOP;
         }
 
-        if (sym === Clutter.KEY_Up && this._items.length > 0) {
-            const nextIndex = Math.max(0, this._selectedIndex - 1);
-            if (nextIndex !== this._selectedIndex) {
-                this._selectedIndex = nextIndex;
-                this._syncSelectionClasses();
-                if (this._panelMode === 'preview')
-                    this._openPreviewPanel(this._items[this._selectedIndex]);
+        if (sym === Clutter.KEY_Down) {
+            this._flushPendingSearch();
+            if (this._items.length > 0) {
+                const nextIndex = Math.min(this._items.length - 1, this._selectedIndex + 1);
+                if (nextIndex !== this._selectedIndex) {
+                    this._selectedIndex = nextIndex;
+                    this._syncSelectionClasses();
+                    if (this._panelMode === 'preview')
+                        this._openPreviewPanel(this._items[this._selectedIndex]);
+                }
             }
             return Clutter.EVENT_STOP;
         }
 
-        if ((sym === Clutter.KEY_Return || sym === Clutter.KEY_KP_Enter) && this._items.length > 0) {
-            const item = this._items[this._selectedIndex];
-            if (item)
-                this._callbacks.onSelectItem?.(item, {invertAutoPaste: shift});
+        if (sym === Clutter.KEY_Up) {
+            this._flushPendingSearch();
+            if (this._items.length > 0) {
+                const nextIndex = Math.max(0, this._selectedIndex - 1);
+                if (nextIndex !== this._selectedIndex) {
+                    this._selectedIndex = nextIndex;
+                    this._syncSelectionClasses();
+                    if (this._panelMode === 'preview')
+                        this._openPreviewPanel(this._items[this._selectedIndex]);
+                }
+            }
+            return Clutter.EVENT_STOP;
+        }
+
+        if (sym === Clutter.KEY_Return || sym === Clutter.KEY_KP_Enter) {
+            this._flushPendingSearch();
+            if (this._items.length > 0) {
+                const item = this._items[this._selectedIndex];
+                if (item)
+                    this._callbacks.onSelectItem?.(item, {invertAutoPaste: shift});
+            }
             return Clutter.EVENT_STOP;
         }
 
         if (ctrl && !alt && !superMod && (sym === Clutter.KEY_s || sym === Clutter.KEY_S) &&
-            this._shelfBridgeAvailable && this._items.length > 0) {
-            const item = this._items[this._selectedIndex];
-            if (item)
-                this._callbacks.onSendToShelf?.(item);
+            this._shelfBridgeAvailable) {
+            this._flushPendingSearch();
+            if (this._items.length > 0) {
+                const item = this._items[this._selectedIndex];
+                if (item)
+                    this._callbacks.onSendToShelf?.(item);
+            }
             return Clutter.EVENT_STOP;
         }
 
-        if (ctrl && (sym === Clutter.KEY_p || sym === Clutter.KEY_P) && this._items.length > 0) {
-            const item = this._items[this._selectedIndex];
-            if (item)
-                this._callbacks.onTogglePin?.(item);
+        if (ctrl && (sym === Clutter.KEY_p || sym === Clutter.KEY_P)) {
+            this._flushPendingSearch();
+            if (this._items.length > 0) {
+                const item = this._items[this._selectedIndex];
+                if (item)
+                    this._callbacks.onTogglePin?.(item);
+            }
             return Clutter.EVENT_STOP;
         }
 
-        if (sym === Clutter.KEY_Delete && ctrl && this._items.length > 0) {
-            const item = this._items[this._selectedIndex];
-            if (item)
-                this._callbacks.onDeleteItem?.(item);
+        if (sym === Clutter.KEY_Delete && ctrl) {
+            this._flushPendingSearch();
+            if (this._items.length > 0) {
+                const item = this._items[this._selectedIndex];
+                if (item)
+                    this._callbacks.onDeleteItem?.(item);
+            }
             return Clutter.EVENT_STOP;
         }
 
