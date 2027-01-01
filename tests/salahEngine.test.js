@@ -1409,6 +1409,7 @@ describe('Salah Extension: Adaptive Refresh Timer & Deduplicated Emissions', () 
             {
                 getNow: () => GLib.DateTime.new_from_unix_local(currentNowSec),
                 interfaceSettings: null,
+                systemBus: null,
             }
         );
 
