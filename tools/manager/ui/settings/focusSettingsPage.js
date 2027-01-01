@@ -41,6 +41,13 @@ const DURATION_PRESETS = [
     {id: '90-20', label: '90 / 20', focusDurationMin: 90, shortBreakMin: 20, longBreakMin: 30},
 ];
 
+const SYNERGY_INSET_PROFILES = [
+    {id: 'zen', label: 'Zen (Distraction-Free)'},
+    {id: 'coding', label: 'Coding'},
+    {id: 'freeform', label: 'Freeform'},
+    {id: 'edge-to-edge', label: 'Edge-to-Edge'},
+];
+
 /**
  * Builds the embedded Libadwaita preferences page for `org.gnome.shell.extensions.nomon-focus`.
  *
@@ -304,7 +311,35 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
     lockscreenGroup.add(autoResumeRow);
     page.add(lockscreenGroup);
 
-    // 5. Keyboard Shortcut
+    // 5. Companion Integrations
+    const integrationsGroup = new Adw.PreferencesGroup({
+        title: 'Companion Integrations',
+        description: 'Configure layout profile and prayer buffer timing used when Focus integrations are enabled in Integrations.',
+    });
+
+    const insetProfileRow = new Adw.ComboRow({
+        title: 'Inset Focus Layout Profile',
+        subtitle: 'Nomon Inset layout profile applied automatically during active focus sessions.',
+        use_markup: false,
+    });
+    bindComboRow(tracker, insetProfileRow, settings, 'synergy-inset-focus-profile', SYNERGY_INSET_PROFILES);
+    integrationsGroup.add(insetProfileRow);
+
+    integrationsGroup.add(createIntSpinRow({
+        tracker,
+        settings,
+        key: 'synergy-salah-buffer-minutes',
+        title: 'Prayer Buffer (Minutes)',
+        subtitle: 'Minutes reserved before the next prayer time when suggesting an adjusted focus duration.',
+        lower: 0,
+        upper: 30,
+        step: 1,
+        pageIncrement: 5,
+        defaultValue: 3,
+    }));
+    page.add(integrationsGroup);
+
+    // 6. Keyboard Shortcut
     const shortcutGroup = new Adw.PreferencesGroup({
         title: 'Keyboard Shortcut',
         description: 'Use Set, Reset, or Clear to configure the global Focus shortcut.',
