@@ -22,7 +22,9 @@ import {
     isInternalOnlyChange,
     isValidIsoDate,
     mergeUpdatesPayload,
+    normalizeCommitSha,
     parseCliArgs,
+    parseDirectCommitNotes,
     parseReleaseNote,
     parseReleaseNotes,
     scanOpsecViolations,
@@ -1749,5 +1751,220 @@ describe('Docs Website — CSP, Links, OPSEC & Parity', () => {
         const prohibitedWord = `g${String.fromCharCode(111)}d`;
         const violations = scanOpsecViolations(`Avoid using ${prohibitedWord} in public docs.`);
         assert(violations.includes('prohibited word'), `Expected prohibited word violation, got: ${violations.join(', ')}`);
+    });
+});
+
+describe('Updates Changelog — Direct Main Commit Sync', () => {
+    test('parseDirectCommitNotes extracts user-facing feat and docs(site) commits and skips PR/merge/bot/internal/chore commits', () => {
+        const featNotes = parseDirectCommitNotes({
+            sha: '96d53dcf91cc13a84853fe1d7d529a1f82ddf102',
+            subject: 'feat(island): unify header quick actions and frosted capsule sliders',
+            body: '',
+            author: 'bedwen',
+            changedFiles: ['extensions/island/ui/expandedView.js', 'extensions/island/stylesheet.css'],
+        });
+        assertEqual(featNotes.length, 1);
+        assertDeepEqual(featNotes[0], {
+            title: 'Island',
+            description: 'Unify header quick actions and frosted capsule sliders.',
+        });
+
+        const multiScopeNotes = parseDirectCommitNotes({
+            sha: '7e9f67687dc7b4b61541e1c380724a3963fc9fd5',
+            subject: 'feat(clip,file,shelf): add smart transforms, safe chained workflows, and opt-in TTL',
+            body: '',
+            author: 'bedwen',
+            changedFiles: ['extensions/clip/logic/textTransformLogic.js', 'extensions/file/logic/workflowLogic.js', 'extensions/shelf/logic/shelfStoreLogic.js'],
+        });
+        assertEqual(multiScopeNotes.length, 1);
+        assertEqual(multiScopeNotes[0].title, 'Clip, File & Shelf');
+
+        const siteNotes = parseDirectCommitNotes({
+            sha: '2eda90aa927a1f8f9989cff6fcfa46091a9a33e4',
+            subject: 'docs(site): refresh interactive previews, manager hub, and quick start guide',
+            body: '',
+            author: 'bedwen',
+            changedFiles: ['docs/index.html', 'docs/js/managerPreview.js'],
+        });
+        assertEqual(siteNotes.length, 1);
+        assertEqual(siteNotes[0].title, 'Website');
+
+        const explicitBodyNotes = parseDirectCommitNotes({
+            sha: 'abcdef1234567890',
+            subject: 'feat(focus): update session analytics',
+            body: '## Release Note\nTitle: Focus\nDescription: Added a visual tag heatmap for completed focus sessions.\n',
+            author: 'bedwen',
+            changedFiles: ['tools/focus/ui/heatmapWidget.js'],
+        });
+        assertEqual(explicitBodyNotes.length, 1);
+        assertDeepEqual(explicitBodyNotes[0], {
+            title: 'Focus',
+            description: 'Added a visual tag heatmap for completed focus sessions.',
+        });
+
+        // Skipped cases: merge commit, squash PR commit, bot author, chore/ci/test/refactor/fix, internal-only paths
+        assertDeepEqual(parseDirectCommitNotes({
+            subject: 'Merge pull request #216 from bedwen/feature',
+            author: 'bedwen',
+            changedFiles: ['extensions/clip/extension.js'],
+        }), []);
+        assertDeepEqual(parseDirectCommitNotes({
+            subject: 'feat(clip): add layout-aware virtual paste (#216)',
+            author: 'bedwen',
+            changedFiles: ['extensions/clip/extension.js'],
+        }), []);
+        assertDeepEqual(parseDirectCommitNotes({
+            subject: 'feat(island): automated update',
+            author: 'github-actions[bot]',
+            changedFiles: ['extensions/island/extension.js'],
+        }), []);
+        for (const ignoredSubject of [
+            'chore(deps): bump internal helper',
+            'ci: tighten workflow caching',
+            'test(clip): add unit tests',
+            'refactor(inset): simplify layout helper',
+            'fix(island): avoid duplicate redraw',
+            'docs: update changelog for PR #216',
+        ]) {
+            assertDeepEqual(parseDirectCommitNotes({
+                subject: ignoredSubject,
+                author: 'bedwen',
+                changedFiles: ['extensions/island/extension.js'],
+            }), [], `Expected "${ignoredSubject}" to be ignored`);
+        }
+        assertDeepEqual(parseDirectCommitNotes({
+            subject: 'feat(tests): add test helper',
+            author: 'bedwen',
+            changedFiles: ['tests/updatesChangelog.test.js', 'scripts/check.sh', 'docs/updates.json'],
+        }), []);
+    });
+
+    test('commit metadata is validated and deduplicates repeat direct-commit upserts by short SHA prefix', () => {
+        assertEqual(normalizeCommitSha('96D53DCF91CC'), '96d53dcf91cc');
+        assertEqual(normalizeCommitSha('not-a-sha'), undefined);
+        assertEqual(normalizeCommitSha('123456'), undefined);
+
+        const initial = [
+            {
+                date: '2026-12-31',
+                title: 'Island',
+                description: 'Unified header quick actions and frosted capsule sliders.',
+                commit: '96d53dc',
+            },
+        ];
+
+        const validCheck = validateUpdatesData(initial);
+        assertEqual(validCheck.valid, true, validCheck.errors.join('; '));
+
+        const invalidShaCheck = validateUpdatesData([
+            {
+                date: '2026-12-31',
+                title: 'Island',
+                description: 'Unified header quick actions and frosted capsule sliders.',
+                commit: 'INVALID!',
+            },
+        ]);
+        assertEqual(invalidShaCheck.valid, false);
+        assert(invalidShaCheck.errors.some(e => e.includes('"commit"')), invalidShaCheck.errors.join('; '));
+
+        // Re-upserting with full 40-char SHA matching existing 7-char prefix must be idempotent
+        const repeat = upsertUpdateEntries(initial, [
+            {
+                date: '2026-12-31',
+                title: 'Island',
+                description: 'Different summary text for the exact same commit.',
+                commit: '96d53dcf91cc13a84853fe1d7d529a1f82ddf102',
+            },
+        ]);
+        assertEqual(repeat.changed, false);
+        assertEqual(repeat.entries.length, 1);
+        assertEqual(repeat.actions[0].action, 'unchanged');
+    });
+
+    test('CLI --apply-commit records direct feature commits idempotently and --validate --file validates target path', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-changelog-commit-XXXXXX');
+        const scriptPath = GLib.build_filenamev([ROOT_DIR, 'scripts', 'update-changelog.mjs']);
+        const updatesPath = GLib.build_filenamev([tmpDir, 'updates.json']);
+        const filesPath = GLib.build_filenamev([tmpDir, 'files.txt']);
+
+        try {
+            writeTmpFile(updatesPath, '[]\n');
+            writeTmpFile(filesPath, 'extensions/island/ui/expandedView.js\nextensions/island/stylesheet.css\n');
+
+            const firstApply = await execCommand([
+                'node',
+                scriptPath,
+                '--apply-commit',
+                `--updates=${updatesPath}`,
+                '--date=2026-12-31',
+                '--commit-sha=96d53dcf91cc13a84853fe1d7d529a1f82ddf102',
+                '--commit-subject=feat(island): unify header quick actions and frosted capsule sliders',
+                '--commit-author=bedwen',
+                `--files-file=${filesPath}`,
+            ]);
+            assertEqual(firstApply.ok, true, `Expected --apply-commit to succeed: ${firstApply.stderr}`);
+            assert(firstApply.stdout.includes('Changelog inserted: Island'), firstApply.stdout);
+
+            // Second run with same SHA must be skipped as idempotent
+            const secondApply = await execCommand([
+                'node',
+                scriptPath,
+                '--apply-commit',
+                `--updates=${updatesPath}`,
+                '--date=2026-12-31',
+                '--commit-sha=96d53dc',
+                '--commit-subject=feat(island): unify header quick actions and frosted capsule sliders',
+                '--commit-author=bedwen',
+                `--files-file=${filesPath}`,
+            ]);
+            assertEqual(secondApply.ok, true, `Expected idempotent repeat --apply-commit to succeed: ${secondApply.stderr}`);
+            assert(secondApply.stdout.includes('[SKIP]'), secondApply.stdout);
+
+            // Squash-merged PR commit must be skipped
+            const prCommit = await execCommand([
+                'node',
+                scriptPath,
+                '--apply-commit',
+                `--updates=${updatesPath}`,
+                '--date=2026-12-31',
+                '--commit-sha=1234567',
+                '--commit-subject=feat(island): add something via PR (#220)',
+                '--commit-author=bedwen',
+                `--files-file=${filesPath}`,
+            ]);
+            assertEqual(prCommit.ok, true);
+            assert(prCommit.stdout.includes('[SKIP]'), prCommit.stdout);
+
+            // --validate --file <path> must validate the specified file
+            const validateWithFileFlag = await execCommand([
+                'node',
+                scriptPath,
+                '--validate',
+                '--file',
+                updatesPath,
+            ]);
+            assertEqual(validateWithFileFlag.ok, true, `Expected --validate --file to succeed: ${validateWithFileFlag.stderr}`);
+
+            const [, bytes] = Gio.File.new_for_path(updatesPath).load_contents(null);
+            const payload = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+            assertEqual(payload.totalCount, 1);
+            assertEqual(payload.entries[0].title, 'Island');
+            assertEqual(payload.entries[0].commit, '96d53dc');
+        } finally {
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('committed docs/updates-archive.json includes backfilled 524f9e1..96d53dc direct-to-main entries', () => {
+        const archiveFile = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, 'docs', 'updates-archive.json']));
+        const [, archiveBytes] = archiveFile.load_contents(null);
+        const archive = JSON.parse(new TextDecoder('utf-8').decode(archiveBytes));
+
+        const expectedCommits = ['96d53dc', '2eda90a', '8dcbcda', '7e9f676', '5ba2991', '5df9677', '37478ed'];
+        for (const sha of expectedCommits) {
+            const found = archive.find(entry => entry.commit === sha);
+            assert(found !== undefined, `Expected backfilled direct commit ${sha} in docs/updates-archive.json`);
+            assertEqual(found.date, '2026-12-31', `Expected backfilled commit ${sha} to be dated 2026-12-31`);
+        }
     });
 });

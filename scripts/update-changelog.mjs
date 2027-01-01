@@ -6,12 +6,20 @@
  * pull request metadata. Zero third-party dependencies.
  *
  * Usage:
- *   node scripts/update-changelog.mjs --validate [docs/updates.json]
+ *   node scripts/update-changelog.mjs --validate [--file] [docs/updates.json]
  *   node scripts/update-changelog.mjs --apply \
  *     --updates docs/updates.json \
  *     --date YYYY-MM-DD \
  *     --pr-title "PR title" \
  *     --pr-body-file /path/to/body.txt \
+ *     --files-file /path/to/files.txt
+ *   node scripts/update-changelog.mjs --apply-commit \
+ *     --updates docs/updates.json \
+ *     --date YYYY-MM-DD \
+ *     --commit-sha <sha> \
+ *     --commit-subject "feat(area): summary" \
+ *     --commit-body-file /path/to/body.txt \
+ *     --commit-author "author" \
  *     --files-file /path/to/files.txt
  */
 
@@ -23,7 +31,9 @@ import {
     isInternalOnlyChange,
     isValidIsoDate,
     mergeUpdatesPayload,
+    normalizeCommitSha,
     parseCliArgs,
+    parseDirectCommitNotes,
     parseReleaseNotes,
     splitUpdatesPayload,
     upsertUpdateEntries,
@@ -93,49 +103,17 @@ function runValidate(targetPath) {
     }
 }
 
-function runApply(args) {
-    const updatesPath = path.resolve(
-        typeof args.updates === 'string' ? args.updates : 'docs/updates.json'
-    );
-    const date = typeof args.date === 'string'
-        ? args.date.trim()
-        : new Date().toISOString().slice(0, 10);
-
-    if (!isValidIsoDate(date)) {
-        console.error(`[ERROR] Invalid --date value: ${date} (expected YYYY-MM-DD)`);
-        process.exit(1);
-    }
-
-    let changedFiles = [];
+function readChangedFilesArg(args) {
     if (typeof args['files-file'] === 'string') {
         const rawFiles = fs.readFileSync(args['files-file'], 'utf8');
-        changedFiles = rawFiles.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-    } else if (typeof args.files === 'string') {
-        changedFiles = args.files.split(',').map(s => s.trim()).filter(Boolean);
+        return rawFiles.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     }
+    if (typeof args.files === 'string')
+        return args.files.split(',').map(s => s.trim()).filter(Boolean);
+    return [];
+}
 
-    if (isInternalOnlyChange(changedFiles)) {
-        console.log('[SKIP] Pull request only modified internal paths (tests/, scripts/, .github/, docs/updates.json, or internal docs).');
-        return;
-    }
-
-    let prBody = '';
-    if (typeof args['pr-body-file'] === 'string')
-        prBody = fs.readFileSync(args['pr-body-file'], 'utf8');
-    else if (typeof args['pr-body'] === 'string')
-        prBody = args['pr-body'];
-
-    const prTitle = typeof args['pr-title'] === 'string'
-        ? args['pr-title']
-        : (typeof process.env.PR_TITLE === 'string' ? process.env.PR_TITLE : '');
-    const rawPrNumber = typeof args['pr-number'] === 'string' ? Number.parseInt(args['pr-number'], 10) : NaN;
-    const prNumber = Number.isInteger(rawPrNumber) && rawPrNumber > 0 ? rawPrNumber : undefined;
-    const notes = parseReleaseNotes(prBody, {prTitle, changedFiles});
-    if (notes.length === 0) {
-        console.log('[SKIP] No non-empty ## Release Note section found in pull request description.');
-        return;
-    }
-
+function applyEntriesToChangelog(updatesPath, incomingEntries) {
     const existingSummary = fs.existsSync(updatesPath) ? readJsonFile(updatesPath) : [];
     const archivePath = resolveArchivePath(updatesPath, existingSummary);
     const existingArchive = (!Array.isArray(existingSummary) && fs.existsSync(archivePath))
@@ -143,19 +121,7 @@ function runApply(args) {
         : [];
     const existing = mergeUpdatesPayload(existingSummary, existingArchive);
 
-    const {entries, changed, actions} = upsertUpdateEntries(
-        existing,
-        notes.map(note => {
-            const entry = {
-                date,
-                title: note.title,
-                description: note.description,
-            };
-            if (prNumber !== undefined)
-                entry.pr = prNumber;
-            return entry;
-        })
-    );
+    const {entries, changed, actions} = upsertUpdateEntries(existing, incomingEntries);
 
     const {summary, archive} = splitUpdatesPayload(entries);
     const validation = validateUpdatesData(summary, archive.length > 0 ? {archive} : {});
@@ -183,12 +149,129 @@ function runApply(args) {
     }
 }
 
+function runApply(args) {
+    const updatesPath = path.resolve(
+        typeof args.updates === 'string' ? args.updates : 'docs/updates.json'
+    );
+    const date = typeof args.date === 'string'
+        ? args.date.trim()
+        : new Date().toISOString().slice(0, 10);
+
+    if (!isValidIsoDate(date)) {
+        console.error(`[ERROR] Invalid --date value: ${date} (expected YYYY-MM-DD)`);
+        process.exit(1);
+    }
+
+    const changedFiles = readChangedFilesArg(args);
+
+    if (isInternalOnlyChange(changedFiles)) {
+        console.log('[SKIP] Pull request only modified internal paths (tests/, scripts/, .github/, docs/updates.json, or internal docs).');
+        return;
+    }
+
+    let prBody = '';
+    if (typeof args['pr-body-file'] === 'string')
+        prBody = fs.readFileSync(args['pr-body-file'], 'utf8');
+    else if (typeof args['pr-body'] === 'string')
+        prBody = args['pr-body'];
+
+    const prTitle = typeof args['pr-title'] === 'string'
+        ? args['pr-title']
+        : (typeof process.env.PR_TITLE === 'string' ? process.env.PR_TITLE : '');
+    const rawPrNumber = typeof args['pr-number'] === 'string' ? Number.parseInt(args['pr-number'], 10) : NaN;
+    const prNumber = Number.isInteger(rawPrNumber) && rawPrNumber > 0 ? rawPrNumber : undefined;
+    const notes = parseReleaseNotes(prBody, {prTitle, changedFiles});
+    if (notes.length === 0) {
+        console.log('[SKIP] No non-empty ## Release Note section found in pull request description.');
+        return;
+    }
+
+    applyEntriesToChangelog(
+        updatesPath,
+        notes.map(note => {
+            const entry = {
+                date,
+                title: note.title,
+                description: note.description,
+            };
+            if (prNumber !== undefined)
+                entry.pr = prNumber;
+            return entry;
+        })
+    );
+}
+
+function runApplyCommit(args) {
+    const updatesPath = path.resolve(
+        typeof args.updates === 'string' ? args.updates : 'docs/updates.json'
+    );
+    const date = typeof args.date === 'string'
+        ? args.date.trim()
+        : new Date().toISOString().slice(0, 10);
+
+    if (!isValidIsoDate(date)) {
+        console.error(`[ERROR] Invalid --date value: ${date} (expected YYYY-MM-DD)`);
+        process.exit(1);
+    }
+
+    const changedFiles = readChangedFilesArg(args);
+    if (isInternalOnlyChange(changedFiles)) {
+        console.log('[SKIP] Direct commit only modified internal paths (tests/, scripts/, .github/, docs/updates.json, or internal docs).');
+        return;
+    }
+
+    let commitBody = '';
+    if (typeof args['commit-body-file'] === 'string' && args['commit-body-file'].trim())
+        commitBody = fs.readFileSync(args['commit-body-file'], 'utf8');
+    else if (typeof args['commit-body'] === 'string')
+        commitBody = args['commit-body'];
+
+    const commitSubject = typeof args['commit-subject'] === 'string'
+        ? args['commit-subject']
+        : (typeof process.env.COMMIT_SUBJECT === 'string' ? process.env.COMMIT_SUBJECT : '');
+    const commitAuthor = typeof args['commit-author'] === 'string'
+        ? args['commit-author']
+        : (typeof process.env.COMMIT_AUTHOR === 'string' ? process.env.COMMIT_AUTHOR : '');
+    const rawSha = typeof args['commit-sha'] === 'string'
+        ? args['commit-sha']
+        : (typeof process.env.COMMIT_SHA === 'string' ? process.env.COMMIT_SHA : '');
+    const shortSha = normalizeCommitSha(rawSha)?.slice(0, 7);
+
+    const notes = parseDirectCommitNotes({
+        sha: shortSha,
+        subject: commitSubject,
+        body: commitBody,
+        author: commitAuthor,
+        changedFiles,
+    });
+    if (notes.length === 0) {
+        console.log('[SKIP] Direct commit is not a user-facing feature commit or was filtered out.');
+        return;
+    }
+
+    applyEntriesToChangelog(
+        updatesPath,
+        notes.map(note => {
+            const entry = {
+                date,
+                title: note.title,
+                description: note.description,
+            };
+            if (shortSha !== undefined)
+                entry.commit = shortSha;
+            return entry;
+        })
+    );
+}
+
 function main() {
     const args = parseCliArgs(process.argv.slice(2));
     if (args.validate) {
-        const target = typeof args.validate === 'string'
-            ? args.validate
-            : (args._[0] || 'docs/updates.json');
+        const target = typeof args.file === 'string' && args.file.trim()
+            ? args.file
+            : (typeof args.validate === 'string'
+                ? args.validate
+                : (args._[0] || 'docs/updates.json'));
         runValidate(target);
         return;
     }
@@ -198,7 +281,12 @@ function main() {
         return;
     }
 
-    console.error('Usage: update-changelog.mjs --validate [path] | --apply [options]');
+    if (args['apply-commit']) {
+        runApplyCommit(args);
+        return;
+    }
+
+    console.error('Usage: update-changelog.mjs --validate [--file] [path] | --apply [options] | --apply-commit [options]');
     process.exit(2);
 }
 
