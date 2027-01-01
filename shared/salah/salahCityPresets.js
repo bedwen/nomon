@@ -43,7 +43,7 @@ const RAW_CITY_PRESETS = [
     // Asia (35)
     {id: 'almaty', name: 'Almaty', country: 'Kazakhstan', continent: 'Asia', latitude: 43.2220, longitude: 76.8512, elevationMeters: 850},
     {id: 'amman', name: 'Amman', country: 'Jordan', continent: 'Asia', latitude: 31.9539, longitude: 35.9106, elevationMeters: 773},
-    {id: 'ankara', name: 'Ankara', country: 'Turkey', continent: 'Asia', latitude: 39.9334, longitude: 32.8597, elevationMeters: 850},
+    {id: 'ankara', name: 'Ankara', country: 'Turkey', continent: 'Asia', latitude: 39.9334, longitude: 32.8597, elevationMeters: 938},
     {id: 'baghdad', name: 'Baghdad', country: 'Iraq', continent: 'Asia', latitude: 33.3152, longitude: 44.3661, elevationMeters: 34},
     {id: 'baku', name: 'Baku', country: 'Azerbaijan', continent: 'Asia', latitude: 40.4093, longitude: 49.8671, elevationMeters: 0},
     {id: 'bangkok', name: 'Bangkok', country: 'Thailand', continent: 'Asia', latitude: 13.7563, longitude: 100.5018, elevationMeters: 2},
