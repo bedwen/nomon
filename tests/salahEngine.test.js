@@ -14,6 +14,7 @@ import {
     normalizeClockFormat,
 } from '../extensions/salah/logic/prayerFormatter.js';
 import {
+    COORDINATE_MATCH_TOLERANCE,
     CUSTOM_CITY_ID,
     CUSTOM_CITY_LABEL,
     SALAH_CITY_PRESETS,
@@ -1666,60 +1667,159 @@ describe('Salah Extension: Monthly Timetable & Offline ICS/CSV Export', () => {
 });
 
 describe('Salah Extension: Offline Global City Presets & Consistent Onboarding', () => {
+    const ORIGINAL_50_CITY_IDS = [
+        'addis-ababa', 'cairo', 'cape-town', 'casablanca', 'dakar', 'johannesburg', 'lagos', 'nairobi',
+        'amman', 'dhaka', 'dubai', 'jakarta', 'karachi', 'kuala-lumpur', 'makkah', 'new-delhi', 'seoul', 'singapore', 'tashkent', 'tokyo',
+        'amsterdam', 'athens', 'berlin', 'london', 'madrid', 'paris', 'rome', 'sarajevo', 'stockholm', 'vienna',
+        'chicago', 'los-angeles', 'mexico-city', 'montreal', 'new-york', 'panama-city', 'san-jose', 'toronto',
+        'bogota', 'buenos-aires', 'caracas', 'lima', 'santiago', 'sao-paulo',
+        'auckland', 'melbourne', 'perth', 'suva', 'sydney', 'wellington',
+    ];
+
     test('SALAH_CITY_PRESETS is a balanced, globally neutral, immutable catalog across all 6 continents', () => {
         assert(Array.isArray(SALAH_CITY_PRESETS), 'SALAH_CITY_PRESETS must be an array');
         assert(
-            SALAH_CITY_PRESETS.length >= 40 && SALAH_CITY_PRESETS.length <= 60,
-            `Expected 40-60 global cities, got ${SALAH_CITY_PRESETS.length}`
+            SALAH_CITY_PRESETS.length >= 130 && SALAH_CITY_PRESETS.length <= 150,
+            `Expected 130-150 global cities, got ${SALAH_CITY_PRESETS.length}`
         );
         assert(Object.isFrozen(SALAH_CITY_PRESETS), 'SALAH_CITY_PRESETS must be frozen');
 
         const ids = new Set();
         const continents = new Map();
         const countries = new Map();
+        const slugRe = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+        const asciiRe = /^[\x20-\x7E]+$/;
 
-        for (const city of SALAH_CITY_PRESETS) {
+        for (let i = 0; i < SALAH_CITY_PRESETS.length; i++) {
+            const city = SALAH_CITY_PRESETS[i];
             assert(Object.isFrozen(city), `City preset ${city.id} must be frozen`);
-            assert(typeof city.id === 'string' && city.id.length > 0, 'City must have non-empty id');
+            assert(typeof city.id === 'string' && slugRe.test(city.id), `City id must be kebab-case slug: ${city.id}`);
             assert(!ids.has(city.id), `Duplicate city id: ${city.id}`);
             ids.add(city.id);
 
-            assert(typeof city.name === 'string' && city.name.length > 0, `City ${city.id} needs name`);
-            assert(typeof city.country === 'string' && city.country.length > 0, `City ${city.id} needs country`);
+            assert(typeof city.name === 'string' && city.name.length > 0 && asciiRe.test(city.name), `City ${city.id} needs ASCII-friendly name`);
+            assert(typeof city.country === 'string' && city.country.length > 0 && asciiRe.test(city.country), `City ${city.id} needs ASCII-friendly country`);
             assert(typeof city.continent === 'string' && city.continent.length > 0, `City ${city.id} needs continent`);
             assert(
                 hasValidNonZeroCoordinates(city.latitude, city.longitude),
                 `City ${city.id} has invalid coordinates (${city.latitude}, ${city.longitude})`
             );
             assert(
+                Math.abs(Math.round(city.latitude * 10000) / 10000 - city.latitude) < 1e-12 &&
+                Math.abs(Math.round(city.longitude * 10000) / 10000 - city.longitude) < 1e-12,
+                `City ${city.id} coordinates must have at most 4 decimal places (${city.latitude}, ${city.longitude})`
+            );
+            assert(
                 typeof city.elevationMeters === 'number' &&
-                Number.isFinite(city.elevationMeters) &&
+                Number.isInteger(city.elevationMeters) &&
                 city.elevationMeters >= 0 &&
                 city.elevationMeters <= 9000,
                 `City ${city.id} has invalid elevation: ${city.elevationMeters}`
             );
 
+            if (i > 0) {
+                const prev = SALAH_CITY_PRESETS[i - 1];
+                assert(
+                    prev.name.localeCompare(city.name, 'en') <= 0,
+                    `SALAH_CITY_PRESETS must be sorted alphabetically by name: ${prev.name} > ${city.name}`
+                );
+            }
+
             continents.set(city.continent, (continents.get(city.continent) ?? 0) + 1);
             countries.set(city.country, (countries.get(city.country) ?? 0) + 1);
         }
 
-        const expectedContinents = ['Africa', 'Asia', 'Europe', 'North America', 'South America', 'Oceania'];
-        for (const continent of expectedContinents) {
+        // Preserve all 50 original stable city IDs for backward compatibility
+        for (const originalId of ORIGINAL_50_CITY_IDS) {
+            assert(ids.has(originalId), `Original city preset ID missing: ${originalId}`);
+        }
+
+        const expectedContinentRanges = {
+            'Africa': [22, 26],
+            'Asia': [30, 36],
+            'Europe': [24, 30],
+            'North America': [20, 24],
+            'South America': [16, 20],
+            'Oceania': [12, 16],
+        };
+        assertEqual(continents.size, 6, 'Catalog must cover exactly 6 continents');
+        for (const [continent, [minCount, maxCount]] of Object.entries(expectedContinentRanges)) {
+            const count = continents.get(continent) ?? 0;
             assert(
-                (continents.get(continent) ?? 0) >= 6,
-                `Expected at least 6 cities in ${continent}, got ${continents.get(continent) ?? 0}`
+                count >= minCount && count <= maxCount,
+                `Expected ${minCount}-${maxCount} cities in ${continent}, got ${count}`
             );
         }
 
         for (const [country, count] of countries.entries()) {
             assert(
-                count <= 3,
+                count <= 5,
                 `Global catalog must stay balanced without single-country bias (${country} has ${count})`
             );
         }
     });
 
-    test('city preset lookup, formatting, selector options, and coordinate matching work accurately offline', () => {
+    test('every city preset has unique coordinates and round-trips through findCityPresetByCoordinates', () => {
+        for (let i = 0; i < SALAH_CITY_PRESETS.length; i++) {
+            const a = SALAH_CITY_PRESETS[i];
+            assertEqual(getCityPresetById(a.id), a, `getCityPresetById(${a.id}) must return exact preset`);
+
+            const matched = findCityPresetByCoordinates(a.latitude, a.longitude);
+            assertEqual(
+                matched?.id,
+                a.id,
+                `findCityPresetByCoordinates(${a.latitude}, ${a.longitude}) must round-trip to ${a.id}, got ${matched?.id}`
+            );
+
+            for (let j = i + 1; j < SALAH_CITY_PRESETS.length; j++) {
+                const b = SALAH_CITY_PRESETS[j];
+                const dLat = Math.abs(a.latitude - b.latitude);
+                const dLon = Math.abs(a.longitude - b.longitude);
+                assert(
+                    dLat > COORDINATE_MATCH_TOLERANCE || dLon > COORDINATE_MATCH_TOLERANCE,
+                    `Cities ${a.id} and ${b.id} collide within COORDINATE_MATCH_TOLERANCE (${dLat}, ${dLon})`
+                );
+            }
+        }
+    });
+
+    test('calculateSalahTimes produces finite, ordered prayer times for every city preset across seasons', () => {
+        const representativeDates = [
+            {label: '2026-03-20 (equinox)', year: 2026, month: 3, day: 20},
+            {label: '2026-06-21 (June solstice)', year: 2026, month: 6, day: 21},
+            {label: '2026-12-21 (Dec solstice)', year: 2026, month: 12, day: 21},
+        ];
+
+        for (const city of SALAH_CITY_PRESETS) {
+            for (const d of representativeDates) {
+                const times = calculateSalahTimes({
+                    year: d.year,
+                    month: d.month,
+                    day: d.day,
+                    latitude: city.latitude,
+                    longitude: city.longitude,
+                    elevationMeters: city.elevationMeters,
+                    method: 'MWL',
+                    highLatitudeRule: HIGH_LATITUDE_RULE.AUTO,
+                });
+                assertOrdered(times, `${city.id} ${d.label}`);
+            }
+        }
+
+        // Verify polar-circle preset triggers safe polar fallback at solstices
+        const tromso = getCityPresetById('tromso');
+        assert(tromso !== null, 'Expected tromso polar preset');
+        const tromsoSummer = calculateSalahTimes({
+            year: 2026, month: 6, day: 21,
+            latitude: tromso.latitude,
+            longitude: tromso.longitude,
+            elevationMeters: tromso.elevationMeters,
+            method: 'MWL',
+        });
+        assertEqual(tromsoSummer.meta.polarFallbackApplied, true, 'Tromso summer solstice must apply polar fallback');
+    });
+
+    test('city preset lookup, formatting, selector options, and offline search work accurately across expanded catalog', () => {
         const london = getCityPresetById('london');
         assert(london !== null, 'Expected london preset');
         assertEqual(formatCityPresetLabel(london), 'London, United Kingdom');
@@ -1743,11 +1843,35 @@ describe('Salah Extension: Offline Global City Presets & Consistent Onboarding',
         assertEqual(findCityPresetByCoordinates(NaN, 0), null);
         assertEqual(findCityPresetByCoordinates(51.5, Infinity), null);
 
-        // Pure case-insensitive search by city, country, and continent
-        assert(searchCityPresets('tokyo').some(c => c.id === 'tokyo'), 'Search by city name');
-        assert(searchCityPresets('brazil').some(c => c.id === 'sao-paulo'), 'Search by country');
-        assert(searchCityPresets('oceania').length >= 6, 'Search by continent');
+        // Single-token city queries
+        assert(searchCityPresets('tokyo').some(c => c.id === 'tokyo'), 'Search by city name (tokyo)');
+        assert(searchCityPresets('reykjavik').some(c => c.id === 'reykjavik'), 'Search by city name (reykjavik)');
+        assert(searchCityPresets('ushuaia').some(c => c.id === 'ushuaia'), 'Search by city name (ushuaia)');
+
+        // Multi-token queries across city, country, and continent
+        assert(searchCityPresets('la paz').some(c => c.id === 'la-paz'), 'Multi-token city query (la paz)');
+        assert(searchCityPresets('ho chi minh').some(c => c.id === 'ho-chi-minh-city'), 'Multi-token city query (ho chi minh)');
+        assert(searchCityPresets('port of spain').some(c => c.id === 'port-of-spain'), 'Multi-token city query (port of spain)');
+        assert(searchCityPresets('tromso norway').some(c => c.id === 'tromso'), 'Multi-token city + country query');
+        assert(searchCityPresets('rio brazil').some(c => c.id === 'rio-de-janeiro'), 'Multi-token partial city + country query');
+        assert(searchCityPresets('cairo africa').some(c => c.id === 'cairo'), 'Multi-token city + continent query');
+
+        // Country queries
+        assert(searchCityPresets('brazil').length >= 3, 'Search by country (brazil)');
+        assert(searchCityPresets('saudi arabia').some(c => c.id === 'madinah'), 'Search by country (saudi arabia)');
+        assert(searchCityPresets('new zealand').some(c => c.id === 'christchurch'), 'Search by country (new zealand)');
+
+        // Continent queries
+        assert(searchCityPresets('africa').length >= 22, 'Search by continent (africa)');
+        assert(searchCityPresets('asia').length >= 30, 'Search by continent (asia)');
+        assert(searchCityPresets('europe').length >= 24, 'Search by continent (europe)');
+        assert(searchCityPresets('north america').length >= 20, 'Search by continent (north america)');
+        assert(searchCityPresets('south america').length >= 16, 'Search by continent (south america)');
+        assert(searchCityPresets('oceania').length >= 12, 'Search by continent (oceania)');
+
+        // Empty and non-matching queries
         assertEqual(searchCityPresets('   ').length, SALAH_CITY_PRESETS.length, 'Empty query returns all presets');
+        assertEqual(searchCityPresets('zzzz-no-such-city').length, 0, 'Unmatched query returns empty list');
     });
 
     test('evaluateEnableToggleState prevents enabling calculation at (0, 0) or invalid coordinates', () => {
@@ -1807,5 +1931,181 @@ describe('Salah Extension: Offline Global City Presets & Consistent Onboarding',
         assert(settingsSrc.includes('new Adw.ExpanderRow'), 'salahSettingsPage.js must move technical details into a collapsible Adw.ExpanderRow');
         assert(!settingsSrc.includes('solar ephemeris math'), 'Primary notice must avoid raw ephemeris jargon');
         assert(!settingsSrc.includes('Auto (1/7 above 48 deg, else Midnight)'), 'Primary high-latitude option must use plain language');
+    });
+
+    test('salahSettingsPage.js GTK4/Adw searchable city selector loads all presets, filters cleanly, and updates settings', async () => {
+        const [
+            {default: Adw},
+            {default: Gdk},
+            {default: Gtk},
+            {buildSalahSettingsPage},
+        ] = await Promise.all([
+            import('gi://Adw?version=1'),
+            import('gi://Gdk?version=4.0'),
+            import('gi://Gtk?version=4.0'),
+            import('../tools/manager/ui/settings/salahSettingsPage.js'),
+        ]);
+
+        if (!Gtk.init_check() || !Gdk.Display.get_default())
+            return;
+        if (typeof Adw.init === 'function')
+            Adw.init();
+
+        const store = new Map(Object.entries({
+            'location-configured': false,
+            'latitude': 0,
+            'longitude': 0,
+            'elevation-meters': 0,
+            'calculation-method': 'MWL',
+            'madhab': 'STANDARD',
+            'high-latitude-rule': 'AUTO',
+            'rounding-mode': 'NEAREST',
+            'hijri-adjustment': 0,
+            'reminder-enabled': true,
+            'reminder-minutes': 15,
+            'notify-at-time': true,
+            'sound-enabled': false,
+            'silent-mode-enabled': false,
+            'silent-mode-duration': 20,
+            'offset-fajr': 0,
+            'offset-sunrise': 0,
+            'offset-dhuhr': 0,
+            'offset-asr': 0,
+            'offset-maghrib': 0,
+            'offset-isha': 0,
+        }));
+        const listeners = new Map();
+        let nextListenerId = 1;
+        const emitKey = key => {
+            for (const entry of listeners.values()) {
+                if (entry.signal === `changed::${key}`)
+                    entry.cb();
+            }
+        };
+        const mockSettings = {
+            settings_schema: {has_key: () => true},
+            get_boolean: k => Boolean(store.get(k) ?? false),
+            set_boolean: (k, v) => {
+                store.set(k, Boolean(v));
+                emitKey(k);
+            },
+            get_int: k => Number(store.get(k) ?? 0),
+            set_int: (k, v) => {
+                store.set(k, Math.round(Number(v)));
+                emitKey(k);
+            },
+            get_double: k => Number(store.get(k) ?? 0),
+            set_double: (k, v) => {
+                store.set(k, Number(v));
+                emitKey(k);
+            },
+            get_string: k => String(store.get(k) ?? ''),
+            set_string: (k, v) => {
+                store.set(k, String(v));
+                emitKey(k);
+            },
+            connect: (signal, cb) => {
+                const id = nextListenerId++;
+                listeners.set(id, {signal, cb});
+                return id;
+            },
+            disconnect: id => listeners.delete(id),
+        };
+
+        const tracker = new ResourceTracker();
+        try {
+            const {widget: page} = buildSalahSettingsPage({
+                extension: {uuid: 'salah@nomon.local', name: 'Nomon Salah'},
+                settings: mockSettings,
+                tracker,
+            });
+            assert(page instanceof Adw.PreferencesPage, 'buildSalahSettingsPage must return an Adw.PreferencesPage');
+
+            // Walk widget tree to locate City ComboRow and custom coordinate rows
+            let cityRow = null;
+            let latRow = null;
+            let lonRow = null;
+            const queue = [page];
+            while (queue.length > 0) {
+                const w = queue.shift();
+                if (!w)
+                    continue;
+                if (w instanceof Adw.ComboRow && w.title === 'City')
+                    cityRow = w;
+                if (w instanceof Adw.EntryRow && typeof w.title === 'string' && w.title.startsWith('Latitude'))
+                    latRow = w;
+                if (w instanceof Adw.EntryRow && typeof w.title === 'string' && w.title.startsWith('Longitude'))
+                    lonRow = w;
+                let child = typeof w.get_first_child === 'function' ? w.get_first_child() : null;
+                while (child) {
+                    queue.push(child);
+                    child = typeof child.get_next_sibling === 'function' ? child.get_next_sibling() : null;
+                }
+            }
+
+            assert(cityRow !== null, 'Expected searchable City Adw.ComboRow in salahSettingsPage');
+            assert(latRow !== null && lonRow !== null, 'Expected Latitude and Longitude Adw.EntryRows');
+            assertEqual(cityRow.enable_search, true, 'City ComboRow must have enable_search=true');
+
+            const model = cityRow.get_model();
+            assert(model !== null, 'City ComboRow must have a model');
+            assertEqual(
+                model.get_n_items(),
+                SALAH_CITY_PRESETS.length + 1,
+                'City model must contain Custom Coordinates plus all built-in presets'
+            );
+            assertEqual(model.get_string(0), CUSTOM_CITY_LABEL, 'Index 0 must be Custom Coordinates');
+            assertEqual(cityRow.get_selected(), 0, 'Unconfigured (0,0) must initially select Custom Coordinates');
+            assertEqual(latRow.visible, true, 'Custom latitude row must be visible for Custom Coordinates');
+            assertEqual(lonRow.visible, true, 'Custom longitude row must be visible for Custom Coordinates');
+
+            // Verify GTK4 Gtk.StringFilter + ComboRow expression searches the expanded model cleanly
+            const filter = new Gtk.StringFilter({
+                expression: cityRow.get_expression(),
+                ignore_case: true,
+                match_mode: Gtk.StringFilterMatchMode.SUBSTRING,
+            });
+            const filteredModel = new Gtk.FilterListModel({model, filter});
+
+            filter.set_search('Reykjavik');
+            assertEqual(filteredModel.get_n_items(), 1, 'Filtering for Reykjavik must match 1 preset');
+            assertEqual(filteredModel.get_item(0).get_string(), 'Reykjavik, Iceland');
+
+            filter.set_search('La Paz');
+            assertEqual(filteredModel.get_n_items(), 1, 'Filtering for La Paz must match 1 preset');
+            assertEqual(filteredModel.get_item(0).get_string(), 'La Paz, Bolivia');
+
+            filter.set_search('Australia');
+            assertEqual(filteredModel.get_n_items(), 5, 'Filtering for Australia must match 5 presets');
+
+            // Select a newly added high-altitude city (La Paz) and verify settings update
+            const options = buildCitySelectorOptions();
+            const laPazIndex = options.findIndex(opt => opt.id === 'la-paz');
+            assert(laPazIndex > 0, 'Expected la-paz in city selector options');
+            cityRow.set_selected(laPazIndex);
+
+            assertEqual(store.get('latitude'), -16.4897, 'Selecting La Paz must update latitude');
+            assertEqual(store.get('longitude'), -68.1193, 'Selecting La Paz must update longitude');
+            assertEqual(store.get('elevation-meters'), 3640, 'Selecting La Paz must update elevation-meters');
+            assertEqual(store.get('location-configured'), true, 'Selecting La Paz must enable location-configured');
+            assertEqual(latRow.visible, false, 'Selecting a built-in city must hide custom latitude row');
+            assertEqual(lonRow.visible, false, 'Selecting a built-in city must hide custom longitude row');
+
+            // Select a newly added polar city (Tromso) and verify settings update
+            const tromsoIndex = options.findIndex(opt => opt.id === 'tromso');
+            assert(tromsoIndex > 0, 'Expected tromso in city selector options');
+            cityRow.set_selected(tromsoIndex);
+
+            assertEqual(store.get('latitude'), 69.6492, 'Selecting Tromso must update latitude');
+            assertEqual(store.get('longitude'), 18.9553, 'Selecting Tromso must update longitude');
+            assertEqual(store.get('elevation-meters'), 6, 'Selecting Tromso must update elevation-meters');
+
+            // Switch back to Custom Coordinates and confirm custom inputs reappear
+            cityRow.set_selected(0);
+            assertEqual(latRow.visible, true, 'Switching back to Custom Coordinates must show latitude row');
+            assertEqual(lonRow.visible, true, 'Switching back to Custom Coordinates must show longitude row');
+        } finally {
+            tracker.dispose();
+        }
     });
 });
