@@ -109,7 +109,13 @@ export function setAccessibleLabelledBy(widget, labelWidget) {
         return false;
     cache.labelledBy = labelWidget;
     if (typeof widget.update_relation === 'function' && Gtk.AccessibleRelation?.LABELLED_BY !== undefined) {
-        widget.update_relation([Gtk.AccessibleRelation.LABELLED_BY], [labelWidget]);
+        const relationValue =
+            typeof Gtk.AccessibleList?.new_from_list === 'function' &&
+            typeof Gtk.Widget === 'function' &&
+            labelWidget instanceof Gtk.Widget
+                ? Gtk.AccessibleList.new_from_list([labelWidget])
+                : labelWidget;
+        widget.update_relation([Gtk.AccessibleRelation.LABELLED_BY], [relationValue]);
         return true;
     }
     return false;

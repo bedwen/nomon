@@ -555,7 +555,9 @@ describe('Part B - Focus & Manager Live Accessible Labels and Widget Integration
         const emptyChartLabel = formatStatsChartAccessibleLabel(buildChartDataset([], 'daily'), 'daily');
         assertEqual(emptyChartLabel, 'Daily focus history chart: no focus sessions recorded');
 
-        const now = Date.now();
+        const midday = new Date();
+        midday.setHours(12, 0, 0, 0);
+        const now = midday.getTime();
         const sessions = [
             {phase: FOCUS_PHASES.FOCUS, completed: true, durationSec: 1500, endedAt: now},
             {phase: FOCUS_PHASES.FOCUS, completed: true, durationSec: 2100, endedAt: now - 3600_000},
@@ -659,6 +661,14 @@ describe('Part B - Focus & Manager Live Accessible Labels and Widget Integration
                 syncButtonState: () => {},
             });
             assert(controls.openPrefsBtn instanceof Gtk.Button);
+
+            // Verify shared gtkA11y relation and state helpers on real GTK 4 widgets without warnings
+            const realLabel = new Gtk.Label({label: 'Section heading'});
+            const realBtn = new Gtk.Button({label: 'Action'});
+            assertEqual(setAccessibleLabelledBy(realBtn, realLabel), true);
+            assertEqual(setAccessibleLabelledBy(realBtn, realLabel), false);
+            assertEqual(setAccessibleSelected(realBtn, true), true);
+            assertEqual(setAccessiblePressed(realBtn, true), true);
         } finally {
             tracker.dispose();
         }
