@@ -1955,16 +1955,37 @@ describe('Updates Changelog — Direct Main Commit Sync', () => {
         }
     });
 
-    test('committed docs/updates-archive.json includes backfilled 524f9e1..96d53dc direct-to-main entries', () => {
+    test('committed docs/updates-archive.json direct-to-main entries remain valid within retention bounds', () => {
+        const updatesFile = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, 'docs', 'updates.json']));
+        const [, summaryBytes] = updatesFile.load_contents(null);
+        const summary = JSON.parse(new TextDecoder('utf-8').decode(summaryBytes));
+
         const archiveFile = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, 'docs', 'updates-archive.json']));
         const [, archiveBytes] = archiveFile.load_contents(null);
         const archive = JSON.parse(new TextDecoder('utf-8').decode(archiveBytes));
 
-        const expectedCommits = ['96d53dc', '2eda90a', '8dcbcda', '7e9f676', '5ba2991', '5df9677', '37478ed'];
-        for (const sha of expectedCommits) {
-            const found = archive.find(entry => entry.commit === sha);
-            assert(found !== undefined, `Expected backfilled direct commit ${sha} in docs/updates-archive.json`);
-            assertEqual(found.date, '2026-12-31', `Expected backfilled commit ${sha} to be dated 2026-12-31`);
+        const combined = mergeUpdatesPayload(summary, archive);
+        const directEntries = combined.filter(entry => typeof entry.commit === 'string');
+        for (const entry of directEntries) {
+            assert(
+                /^[0-9a-f]{7,40}$/.test(entry.commit),
+                `Expected valid direct-commit SHA in changelog, got ${entry.commit}`
+            );
+        }
+
+        // Unstarred backfilled commits naturally rotate out once the rolling
+        // UPDATES_RETENTION_LIMIT (60) window fills with newer PR entries.
+        const backfilledCommits = new Set(['96d53dc', '2eda90a', '8dcbcda', '7e9f676', '5ba2991', '5df9677', '37478ed']);
+        const retainedBackfilled = combined.filter(entry => backfilledCommits.has(entry.commit));
+        if (combined.length < UPDATES_RETENTION_LIMIT) {
+            assertEqual(
+                retainedBackfilled.length,
+                backfilledCommits.size,
+                'All backfilled 524f9e1..96d53dc commits must remain present while below UPDATES_RETENTION_LIMIT'
+            );
+        }
+        for (const found of retainedBackfilled) {
+            assertEqual(found.date, '2026-12-31', `Expected backfilled commit ${found.commit} to be dated 2026-12-31`);
         }
     });
 });
