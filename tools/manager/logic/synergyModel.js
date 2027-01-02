@@ -171,3 +171,63 @@ export function resolveSynergyBridgeStates(extensions = [], {schemaValues = null
         };
     });
 }
+
+/**
+ * Resolves a compact Integrations summary for a single extension UUID.
+ *
+ * @param {string} extensionUuid
+ * @param {Array<object>} [extensions=[]]
+ * @param {{schemaValues?: Record<string, any>|Map<string, Record<string, any>>|null}} [options={}]
+ * @returns {{
+ *   bridges: Array<object>,
+ *   totalCount: number,
+ *   enabledCount: number,
+ *   activeCount: number,
+ *   tone: 'ready'|'inactive'|'missing',
+ *   badgeLabel: string,
+ *   subtitle: string,
+ * }}
+ */
+export function resolveExtensionSynergySummary(extensionUuid, extensions = [], {schemaValues = null} = {}) {
+    const allStates = resolveSynergyBridgeStates(extensions, {schemaValues});
+    const bridges = typeof extensionUuid === 'string' && extensionUuid
+        ? allStates.filter(bridge => bridge.companions.includes(extensionUuid))
+        : [];
+
+    const totalCount = bridges.length;
+    const enabledCount = bridges.filter(b => b.enabled).length;
+    const activeCount = bridges.filter(b => b.enabled && b.bothActive).length;
+    const readyCount = bridges.filter(b => b.bothInstalled).length;
+
+    let tone = 'inactive';
+    let badgeLabel = 'Off';
+    if (totalCount === 0) {
+        tone = 'missing';
+        badgeLabel = 'None';
+    } else if (readyCount === 0 && Array.isArray(extensions) && extensions.length > 0) {
+        tone = 'missing';
+        badgeLabel = 'Not Installed';
+    } else if (enabledCount > 0) {
+        tone = activeCount > 0 || !Array.isArray(extensions) || extensions.length === 0 ? 'ready' : 'inactive';
+        badgeLabel = `${enabledCount} / ${totalCount} On`;
+    } else {
+        tone = 'inactive';
+        badgeLabel = `0 / ${totalCount} On`;
+    }
+
+    const bridgeNoun = totalCount === 1 ? 'integration' : 'integrations';
+    const subtitle = totalCount === 0
+        ? 'Manage cross-extension bridges in the Integrations hub.'
+        : `${enabledCount} of ${totalCount} ${bridgeNoun} enabled. Toggle bridges and check companion status in Integrations.`;
+
+    return {
+        bridges,
+        totalCount,
+        enabledCount,
+        activeCount,
+        tone,
+        badgeLabel,
+        subtitle,
+    };
+}
+

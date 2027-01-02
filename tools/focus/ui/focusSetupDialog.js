@@ -9,6 +9,7 @@
 import Adw from 'gi://Adw?version=1';
 import Gtk from 'gi://Gtk?version=4.0';
 
+import {resolveLockscreenAutoResumeState} from '../../../shared/focusPresetLogic.js';
 import {
     SETUP_BREAK_ALERT_OPTIONS,
     SETUP_DISPLAY_MODE_OPTIONS,
@@ -189,10 +190,13 @@ export class FocusSetupDialog {
             visible: this._showShellControls,
         });
         this._connect(this._pauseLockSwitch, 'notify::active', () => {
-            const active = Boolean(this._pauseLockSwitch.get_active());
-            this._autoResumeSwitch.set_sensitive(active);
-            if (!active)
-                this._autoResumeSwitch.set_active(false);
+            const nextState = resolveLockscreenAutoResumeState(
+                this._pauseLockSwitch.get_active(),
+                this._autoResumeSwitch.get_active()
+            );
+            this._autoResumeSwitch.set_sensitive(nextState.sensitive);
+            if (Boolean(this._autoResumeSwitch.get_active()) !== nextState.active)
+                this._autoResumeSwitch.set_active(nextState.active);
         });
         this._lockscreenGroup.add(this._autoResumeSwitch);
         content.append(this._lockscreenGroup);

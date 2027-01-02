@@ -16,6 +16,7 @@ import {
     megabytesToBytes,
 } from '../../../../shared/shortcutConflictLogic.js';
 import {setButtonAccessibleLabel} from '../uiHelpers.js';
+import {createIntegrationsStatusRow} from './integrationsCard.js';
 import {
     bindSpinRow,
     bindSwitchRow,
@@ -342,8 +343,23 @@ export function buildClipSettingsPage({extension, settings, tracker, callbacks =
         dynamicClassRows = [];
     });
 
+    // 4. Integrations
+    const integrationsGroup = new Adw.PreferencesGroup({
+        title: 'Integrations',
+        description: 'Manage cross-extension bridges for Nomon Clip in the Integrations hub.',
+    });
+    const integrationsCard = createIntegrationsStatusRow({
+        extensionUuid: 'clip@nomon.local',
+        settings,
+        tracker,
+        callbacks,
+    });
+    integrationsGroup.add(integrationsCard.row);
+    page.add(integrationsGroup);
+
     return {
         widget: page,
         title,
+        onSynergyUpdate: integrationsCard.update,
     };
 }

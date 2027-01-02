@@ -9,6 +9,7 @@
 import Adw from 'gi://Adw?version=1';
 import Gtk from 'gi://Gtk?version=4.0';
 
+import {createIntegrationsStatusRow} from './integrationsCard.js';
 import {
     bindSpinRow,
     bindSwitchRow,
@@ -141,45 +142,23 @@ export function buildCommandSettingsPage({extension, settings, tracker, callback
     bindSwitchRow(tracker, compactRow, settings, 'compact-mode');
     appearanceGroup.add(compactRow);
 
-    // 4. Ecosystem Bridges
-    const bridgesGroup = new Adw.PreferencesGroup({
-        title: 'Nomon Ecosystem Bridges',
-        description: 'Connect to active companion extensions over the local session D-Bus. Disabled or absent companions are omitted automatically.',
+    // 4. Integrations
+    const integrationsGroup = new Adw.PreferencesGroup({
+        title: 'Integrations',
+        description: 'Manage cross-extension bridges for Nomon Command in the Integrations hub.',
     });
-    page.add(bridgesGroup);
+    const integrationsCard = createIntegrationsStatusRow({
+        extensionUuid: 'command@nomon.local',
+        settings,
+        tracker,
+        callbacks,
+    });
+    integrationsGroup.add(integrationsCard.row);
+    page.add(integrationsGroup);
 
-    const bridgeSwitches = [
-        {
-            key: 'synergy-clip-bridge',
-            title: 'Nomon Clip History',
-            subtitle: 'Search clipboard history and restore entries via org.nomon.Clip.',
-        },
-        {
-            key: 'synergy-shelf-bridge',
-            title: 'Nomon Shelf Staging',
-            subtitle: 'List and activate staged items or stage from clipboard via org.nomon.Shelf.',
-        },
-        {
-            key: 'synergy-focus-bridge',
-            title: 'Nomon Focus Timer',
-            subtitle: 'Start, toggle, stop, or skip focus sessions via org.nomon.Focus.',
-        },
-        {
-            key: 'synergy-file-bridge',
-            title: 'Nomon File Actions',
-            subtitle: 'Open local file paths or URIs in Nomon File via org.nomon.File.',
-        },
-    ];
-
-    for (const item of bridgeSwitches) {
-        const row = new Adw.SwitchRow({
-            title: item.title,
-            subtitle: item.subtitle,
-            use_markup: false,
-        });
-        bindSwitchRow(tracker, row, settings, item.key);
-        bridgesGroup.add(row);
-    }
-
-    return {widget: page, title};
+    return {
+        widget: page,
+        title,
+        onSynergyUpdate: integrationsCard.update,
+    };
 }

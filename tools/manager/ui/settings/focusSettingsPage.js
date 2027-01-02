@@ -10,7 +10,15 @@
 import Adw from 'gi://Adw?version=1';
 import Gtk from 'gi://Gtk?version=4.0';
 
+import {
+    DURATION_PRESETS,
+    resolveLockscreenAutoResumeState,
+} from '../../../../shared/focusPresetLogic.js';
 import {setButtonAccessibleLabel} from '../uiHelpers.js';
+import {
+    bindBridgeSubOptionSensitivity,
+    createIntegrationsStatusRow,
+} from './integrationsCard.js';
 import {
     bindComboRow,
     bindEntryRow,
@@ -34,12 +42,6 @@ const BREAK_ALERT_MODES = [
     {id: 'overlay', label: 'Full-Screen Overlay'},
     {id: 'banner', label: 'Compact Banner'},
     {id: 'none', label: 'Off'},
-];
-
-const DURATION_PRESETS = [
-    {id: '25-5', label: '25 / 5', focusDurationMin: 25, shortBreakMin: 5, longBreakMin: 15},
-    {id: '50-10', label: '50 / 10', focusDurationMin: 50, shortBreakMin: 10, longBreakMin: 20},
-    {id: '90-20', label: '90 / 20', focusDurationMin: 90, shortBreakMin: 20, longBreakMin: 30},
 ];
 
 const SYNERGY_INSET_PROFILES = [
@@ -303,6 +305,15 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
         title: 'Auto-resume After Unlock',
         subtitle: 'Resume a timer after unlocking only if it was paused by the lockscreen.',
     });
+    const syncAutoResumeState = pauseActive => {
+        const currentAutoResume = safeGetBoolean(settings, 'auto-resume-after-unlock', false);
+        const nextState = resolveLockscreenAutoResumeState(pauseActive, currentAutoResume);
+        autoResumeRow.sensitive = nextState.sensitive;
+        if (!nextState.active && currentAutoResume)
+            settings.set_boolean?.('auto-resume-after-unlock', false);
+        if (autoResumeRow.active !== nextState.active)
+            autoResumeRow.active = nextState.active;
+    };
     const pauseLockRow = createBoundSwitchRow({
         tracker,
         settings,
@@ -310,10 +321,10 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
         title: 'Pause Timer on Lockscreen',
         subtitle: 'Pause a running timer automatically when locking the screen.',
         onChanged: active => {
-            autoResumeRow.sensitive = Boolean(active);
+            syncAutoResumeState(active);
         },
     });
-    autoResumeRow.sensitive = safeGetBoolean(settings, 'pause-on-lockscreen', false);
+    syncAutoResumeState(safeGetBoolean(settings, 'pause-on-lockscreen', false));
     lockscreenGroup.add(pauseLockRow);
     lockscreenGroup.add(autoResumeRow);
     automationPage.add(lockscreenGroup);
@@ -324,15 +335,24 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
         description: 'Configure layout profile and prayer buffer timing used when Focus integrations are enabled in Integrations.',
     });
 
+    const integrationsCard = createIntegrationsStatusRow({
+        extensionUuid: 'focus@nomon.local',
+        settings,
+        tracker,
+        callbacks,
+    });
+    integrationsGroup.add(integrationsCard.row);
+
     const insetProfileRow = new Adw.ComboRow({
         title: 'Inset Focus Layout Profile',
         subtitle: 'Nomon Inset layout profile applied automatically during active focus sessions.',
         use_markup: false,
     });
     bindComboRow(tracker, insetProfileRow, settings, 'synergy-inset-focus-profile', SYNERGY_INSET_PROFILES);
+    bindBridgeSubOptionSensitivity(tracker, insetProfileRow, settings, 'synergy-inset-focus-mode', false);
     integrationsGroup.add(insetProfileRow);
 
-    integrationsGroup.add(createIntSpinRow({
+    const salahBufferRow = createIntSpinRow({
         tracker,
         settings,
         key: 'synergy-salah-buffer-minutes',
@@ -343,7 +363,9 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
         step: 1,
         pageIncrement: 5,
         defaultValue: 3,
-    }));
+    });
+    bindBridgeSubOptionSensitivity(tracker, salahBufferRow, settings, 'synergy-salah-aware', false);
+    integrationsGroup.add(salahBufferRow);
     integrationsPage.add(integrationsGroup);
 
     // 6. Keyboard Shortcut
@@ -366,5 +388,6 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
     return {
         widget: container,
         title: PAGE_TITLE,
+        onSynergyUpdate: integrationsCard.update,
     };
 }

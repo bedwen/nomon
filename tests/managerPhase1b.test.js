@@ -393,8 +393,16 @@ describe('Nomon Manager Phase 1B - All 8 Embedded Settings Pages', () => {
 
         const focusSrc = await readTextFile('tools/manager/ui/settings/focusSettingsPage.js');
         assert(focusSrc.includes('createShortcutRecorderRow'), 'focusSettingsPage must use visual shortcut recorder');
-        assert(!focusSrc.includes('synergy-inset-focus-mode'), 'focusSettingsPage must not add Phase 2 synergy keys');
-        assert(!focusSrc.includes('synergy-salah-aware'), 'focusSettingsPage must not add Phase 2 synergy keys');
+        assert(
+            !focusSrc.includes("key: 'synergy-inset-focus-mode'") &&
+            !focusSrc.includes("key: 'synergy-salah-aware'"),
+            'focusSettingsPage must not duplicate parent synergy bridge toggle switches'
+        );
+        assert(
+            focusSrc.includes("bindBridgeSubOptionSensitivity(tracker, insetProfileRow, settings, 'synergy-inset-focus-mode'") &&
+            focusSrc.includes("bindBridgeSubOptionSensitivity(tracker, salahBufferRow, settings, 'synergy-salah-aware'"),
+            'focusSettingsPage must bind sub-option sensitivity to parent synergy bridge keys'
+        );
 
         const salahSrc = await readTextFile('tools/manager/ui/settings/salahSettingsPage.js');
         assert(salahSrc.includes('calculateSalahTimes'), 'salahSettingsPage must render live prayer preview');

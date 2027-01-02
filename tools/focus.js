@@ -24,6 +24,7 @@ import {
     readFocusTimerConfig,
 } from '../shared/focusTimerLogic.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
+import {launchNomonManager} from '../shared/prefsBridge.js';
 import {ThemeConfigService} from '../shared/themeConfigService.js';
 import {
     DEFAULT_DAILY_GOAL_SESSIONS,
@@ -174,6 +175,12 @@ export class NomonFocusApp {
             this.openSetupWizard();
         });
         this._app.add_action(setupAction);
+
+        const managerSettingsAction = new Gio.SimpleAction({name: 'open-manager-settings'});
+        this._tracker.connect(managerSettingsAction, 'activate', () => {
+            this.openFullSettingsInManager().catch(() => {});
+        });
+        this._app.add_action(managerSettingsAction);
     }
 
     _attachWindowShortcuts(window) {
@@ -867,6 +874,39 @@ export class NomonFocusApp {
             onComplete: values => this._applySetupValues(values),
             onSkip: () => this._markSetupCompleted(),
         });
+    }
+
+    async openFullSettingsInManager({launchManagerFn = launchNomonManager} = {}) {
+        if (this._tracker.disposed)
+            return {ok: false, argv: null, reason: 'Application is closing.'};
+
+        const scope = this._tracker.createScope();
+        const cancellable = scope.createCancellable();
+        try {
+            const repoRoot = resolveRepoRootDir();
+            const extensionPath = repoRoot
+                ? GLib.build_filenamev([repoRoot, 'extensions', 'focus'])
+                : null;
+            const result = await launchManagerFn('focus', {
+                cancellable,
+                extensionPath,
+            });
+            if (this._tracker.disposed || scope.disposed)
+                return result;
+            if (!result?.ok) {
+                this._window?.showToast?.(
+                    result?.reason || 'Nomon Manager could not be launched.'
+                );
+            }
+            return result;
+        } catch (err) {
+            const message = err?.message || String(err);
+            if (!this._tracker.disposed)
+                this._window?.showToast?.(`Could not open Nomon Manager: ${message}`);
+            return {ok: false, argv: null, reason: message};
+        } finally {
+            scope.dispose();
+        }
     }
 
     _cancelActiveReload() {

@@ -15,6 +15,10 @@ import Gtk from 'gi://Gtk?version=4.0';
 
 import {createExtensionDependencyBanner} from '../../../../shared/prefsBridge.js';
 import {
+    bindBridgeSubOptionSensitivity,
+    createIntegrationsStatusRow,
+} from './integrationsCard.js';
+import {
     bindComboRow,
     bindSpinRow,
     bindSwitchRow,
@@ -247,19 +251,19 @@ export function buildShelfSettingsPage({extension, settings, tracker, callbacks 
 
     page.add(shortcutGroup);
 
-    // 4. Synergy (Shelf ↔ File)
+    // 4. Integrations (Shelf ↔ File & companions)
     const synergyGroup = new Adw.PreferencesGroup({
         title: 'Integrations',
-        description: 'Optional local session connection between Nomon Shelf and Nomon File.',
+        description: 'Manage cross-extension bridges in the Integrations hub and configure Shelf-specific behavior below.',
     });
 
-    const fileBridgeRow = new Adw.SwitchRow({
-        use_markup: false,
+    const integrationsCard = createIntegrationsStatusRow({
+        extensionUuid: 'shelf@nomon.local',
+        settings,
+        tracker,
+        callbacks,
     });
-    fileBridgeRow.title = 'Drop & Transform (Shelf ↔ File)';
-    fileBridgeRow.subtitle = 'Show the Transform in Nomon File action for staged files and images.';
-    bindSwitchRow(tracker, fileBridgeRow, settings, 'synergy-file-bridge');
-    synergyGroup.add(fileBridgeRow);
+    synergyGroup.add(integrationsCard.row);
 
     const autoStageRow = new Adw.SwitchRow({
         title: 'Auto-stage Transformed Outputs',
@@ -267,6 +271,7 @@ export function buildShelfSettingsPage({extension, settings, tracker, callbacks 
         use_markup: false,
     });
     bindSwitchRow(tracker, autoStageRow, settings, 'synergy-file-auto-stage-output');
+    bindBridgeSubOptionSensitivity(tracker, autoStageRow, settings, 'synergy-file-bridge', true);
     synergyGroup.add(autoStageRow);
 
     page.add(synergyGroup);
@@ -274,5 +279,6 @@ export function buildShelfSettingsPage({extension, settings, tracker, callbacks 
     return {
         widget: container,
         title: PAGE_TITLE,
+        onSynergyUpdate: integrationsCard.update,
     };
 }
