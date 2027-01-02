@@ -96,6 +96,58 @@ export function isNonQwertyLatinLayout(xkbId) {
     return false;
 }
 
+/**
+ * Resolves the active Clutter seat safely across GNOME Shell 50/51
+ * (`stage.get_context()`, `stage.context`, `global.backend`) and older
+ * shells (`Clutter.get_default_backend()`). Stops at the first valid seat
+ * and catches errors thrown by any individual lookup step before falling
+ * through to the next candidate.
+ *
+ * @param {{globalObj?: object|null, clutter?: object|null}|null} [env]
+ * @returns {object|null}
+ */
+export function resolveDefaultSeat(env = {}) {
+    const {globalObj = null, clutter = null} = env ?? {};
+    const candidates = [
+        () => globalObj?.stage?.get_context?.()?.get_backend?.()?.get_default_seat?.(),
+        () => globalObj?.stage?.context?.get_backend?.()?.get_default_seat?.(),
+        () => globalObj?.backend?.get_default_seat?.(),
+        () => clutter?.get_default_backend?.()?.get_default_seat?.(),
+    ];
+
+    for (const resolve of candidates) {
+        try {
+            const seat = resolve();
+            if (seat)
+                return seat;
+        } catch {
+            // Fall through to the next compositor seat lookup path
+        }
+    }
+
+    return null;
+}
+
+/**
+ * Safely reads the active XKB layout identifier from a GNOME Shell
+ * `getInputSourceManager` provider. Returns an empty string when the
+ * provider, input source manager, or current source is unavailable or throws.
+ *
+ * @param {(() => {currentSource?: {xkbId?: unknown}|null}|null)|null} [getInputSourceManager]
+ * @returns {string}
+ */
+export function resolveActiveXkbLayout(getInputSourceManager) {
+    if (typeof getInputSourceManager !== 'function')
+        return '';
+
+    try {
+        const xkbId = getInputSourceManager()?.currentSource?.xkbId;
+        return typeof xkbId === 'string' ? xkbId : '';
+    } catch {
+        return '';
+    }
+}
+
 export const PASTE_DELAY_MS = 60;
 export const PASTE_STEP_INTERVAL_US = 5000;
 export const AUTO_PASTE_STATUS_KEY = 'auto-paste-status';

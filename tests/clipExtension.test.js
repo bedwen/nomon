@@ -118,6 +118,8 @@ import {
     formatVirtualPasteErrorNotice,
     isNonQwertyLatinLayout,
     normalizeVirtualPasteError,
+    resolveActiveXkbLayout,
+    resolveDefaultSeat,
 } from '../extensions/clip/logic/virtualPaste.js';
 import {
     DEFAULT_MAX_TEXT_BYTES,
@@ -1109,8 +1111,21 @@ describe('Nomon Clip - virtualPaste (evdev keycodes, lifecycle cleanup, error su
         assert(!serviceSrc.includes('notify_keyval'), 'virtualPasteService must not call notify_keyval directly');
         assert(serviceSrc.includes('VirtualPasteController'), 'virtualPasteService must delegate to VirtualPasteController');
         assert(
-            serviceSrc.includes('Main.inputSourceManager?.currentSource?.xkbId'),
-            'virtualPasteService must inject active XKB layout provider'
+            !serviceSrc.includes('Main.inputSourceManager') && !serviceSrc.includes('ui/main.js'),
+            'virtualPasteService must not reference Main.inputSourceManager or unused ui/main.js'
+        );
+        assert(
+            serviceSrc.includes("resource:///org/gnome/shell/ui/status/keyboard.js") &&
+            serviceSrc.includes('getInputSourceManager'),
+            'virtualPasteService must import getInputSourceManager from ui/status/keyboard.js'
+        );
+        assert(
+            serviceSrc.includes('resolveActiveXkbLayout(getInputSourceManager)'),
+            'virtualPasteService must wire getActiveXkbLayout via resolveActiveXkbLayout(getInputSourceManager)'
+        );
+        assert(
+            serviceSrc.includes('resolveDefaultSeat({globalObj: global, clutter: Clutter})'),
+            'virtualPasteService must wire getSeat via resolveDefaultSeat fallback chain'
         );
         assert(
             serviceSrc.includes('keyvalV: Clutter.KEY_v'),
@@ -1141,6 +1156,299 @@ describe('Nomon Clip - virtualPaste (evdev keycodes, lifecycle cleanup, error su
             schemaSrc.includes('name="auto-paste-status"'),
             'nomon-clip GSettings schema must declare auto-paste-status key'
         );
+    });
+
+    test('resolveDefaultSeat walks GNOME 50/51 and legacy fallback chain, short-circuiting on first valid seat and recovering from throws', () => {
+        const seat1 = {id: 'stage-get-context'};
+        const seat2 = {id: 'stage-context'};
+        const seat3 = {id: 'global-backend'};
+        const seat4 = {id: 'clutter-default-backend'};
+
+        // 1. Prefers global.stage.get_context().get_backend().get_default_seat() and stops immediately
+        let step2Called = false;
+        let step3Called = false;
+        let step4Called = false;
+        const firstHit = resolveDefaultSeat({
+            globalObj: {
+                stage: {
+                    get_context: () => ({get_backend: () => ({get_default_seat: () => seat1})}),
+                    get context() {
+                        step2Called = true;
+                        return {get_backend: () => ({get_default_seat: () => seat2})};
+                    },
+                },
+                backend: {
+                    get_default_seat: () => {
+                        step3Called = true;
+                        return seat3;
+                    },
+                },
+            },
+            clutter: {
+                get_default_backend: () => {
+                    step4Called = true;
+                    return {get_default_seat: () => seat4};
+                },
+            },
+        });
+        assertEqual(firstHit, seat1, 'must return seat from stage.get_context() first');
+        assertEqual(step2Called, false, 'must not evaluate stage.context after step 1 succeeds');
+        assertEqual(step3Called, false, 'must not evaluate global.backend after step 1 succeeds');
+        assertEqual(step4Called, false, 'must not evaluate Clutter.get_default_backend after step 1 succeeds');
+
+        // 2. Falls back to stage.context when stage.get_context() throws, and stops before steps 3-4
+        step3Called = false;
+        step4Called = false;
+        const secondHit = resolveDefaultSeat({
+            globalObj: {
+                stage: {
+                    get_context: () => {
+                        throw new Error('get_context unavailable');
+                    },
+                    context: {get_backend: () => ({get_default_seat: () => seat2})},
+                },
+                backend: {
+                    get_default_seat: () => {
+                        step3Called = true;
+                        return seat3;
+                    },
+                },
+            },
+            clutter: {
+                get_default_backend: () => {
+                    step4Called = true;
+                    return {get_default_seat: () => seat4};
+                },
+            },
+        });
+        assertEqual(secondHit, seat2, 'must fall back to stage.context when get_context() throws');
+        assertEqual(step3Called, false, 'must not evaluate global.backend after step 2 succeeds');
+        assertEqual(step4Called, false, 'must not evaluate Clutter.get_default_backend after step 2 succeeds');
+
+        // 3. Falls back to global.backend when stage getter/context fail or return null, stopping before step 4
+        step4Called = false;
+        const thirdHit = resolveDefaultSeat({
+            globalObj: {
+                get stage() {
+                    throw new Error('stage unavailable');
+                },
+                backend: {get_default_seat: () => seat3},
+            },
+            clutter: {
+                get_default_backend: () => {
+                    step4Called = true;
+                    return {get_default_seat: () => seat4};
+                },
+            },
+        });
+        assertEqual(thirdHit, seat3, 'must fall back to global.backend when stage lookup throws');
+        assertEqual(step4Called, false, 'must not evaluate Clutter.get_default_backend after step 3 succeeds');
+
+        // 4. Falls back to Clutter.get_default_backend() when all GNOME 50/51 paths return null or throw
+        const fourthHit = resolveDefaultSeat({
+            globalObj: {
+                stage: {
+                    get_context: () => null,
+                    context: {
+                        get_backend: () => {
+                            throw new Error('backend disposed');
+                        },
+                    },
+                },
+                backend: {
+                    get_default_seat: () => {
+                        throw new Error('global.backend seat error');
+                    },
+                },
+            },
+            clutter: {
+                get_default_backend: () => ({get_default_seat: () => seat4}),
+            },
+        });
+        assertEqual(fourthHit, seat4, 'must fall back to Clutter.get_default_backend() as final step');
+
+        // 5. Returns null safely when all candidates fail, return null, or env is missing/null
+        assertEqual(resolveDefaultSeat(), null);
+        assertEqual(resolveDefaultSeat(null), null);
+        assertEqual(resolveDefaultSeat({
+            globalObj: {
+                stage: {
+                    get_context: () => {
+                        throw new Error('err1');
+                    },
+                    context: {
+                        get_backend: () => {
+                            throw new Error('err2');
+                        },
+                    },
+                },
+                backend: {
+                    get_default_seat: () => {
+                        throw new Error('err3');
+                    },
+                },
+            },
+            clutter: {
+                get_default_backend: () => {
+                    throw new Error('err4');
+                },
+            },
+        }), null, 'must return null when every seat lookup throws');
+    });
+
+    test('resolveActiveXkbLayout reads getInputSourceManager().currentSource.xkbId safely across edge cases', () => {
+        assertEqual(resolveActiveXkbLayout(() => ({currentSource: {xkbId: 'tr+f'}})), 'tr+f');
+        assertEqual(resolveActiveXkbLayout(() => ({currentSource: {xkbId: 'us+dvorak'}})), 'us+dvorak');
+        assertEqual(resolveActiveXkbLayout(() => ({currentSource: {xkbId: ''}})), '');
+
+        // Missing, null, non-function, or non-string xkbId all fall back to empty string
+        assertEqual(resolveActiveXkbLayout(), '');
+        assertEqual(resolveActiveXkbLayout(null), '');
+        assertEqual(resolveActiveXkbLayout({}), '');
+        assertEqual(resolveActiveXkbLayout(() => null), '');
+        assertEqual(resolveActiveXkbLayout(() => ({currentSource: null})), '');
+        assertEqual(resolveActiveXkbLayout(() => ({currentSource: {}})), '');
+        assertEqual(resolveActiveXkbLayout(() => ({currentSource: {xkbId: 42}})), '');
+
+        // Exceptions from provider, currentSource getter, or xkbId getter are caught safely
+        assertEqual(resolveActiveXkbLayout(() => {
+            throw new Error('input source manager not initialized');
+        }), '');
+        assertEqual(resolveActiveXkbLayout(() => ({
+            get currentSource() {
+                throw new Error('currentSource getter failed');
+            },
+        })), '');
+        assertEqual(resolveActiveXkbLayout(() => ({
+            currentSource: {
+                get xkbId() {
+                    throw new Error('xkbId getter failed');
+                },
+            },
+        })), '');
+    });
+
+    test('VirtualPasteController integrates resolveDefaultSeat and resolveActiveXkbLayout into keyval vs evdev paste flow', () => {
+        const KEYVAL_V = 0x0076;
+        const cases = [
+            {
+                name: 'stage.get_context() seat + Turkish F non-terminal',
+                env: seat => ({
+                    globalObj: {
+                        stage: {get_context: () => ({get_backend: () => ({get_default_seat: () => seat})})},
+                    },
+                }),
+                getInputSourceManager: () => ({currentSource: {xkbId: 'tr+f'}}),
+                wmClass: 'org.gnome.TextEditor',
+                expectKeyval: true,
+                expectShift: false,
+            },
+            {
+                name: 'stage.context fallback seat + Dvorak terminal',
+                env: seat => ({
+                    globalObj: {
+                        stage: {
+                            get_context: () => {
+                                throw new Error('missing get_context');
+                            },
+                            context: {get_backend: () => ({get_default_seat: () => seat})},
+                        },
+                    },
+                }),
+                getInputSourceManager: () => ({currentSource: {xkbId: 'us+dvorak'}}),
+                wmClass: 'Ptyxis',
+                expectKeyval: true,
+                expectShift: true,
+            },
+            {
+                name: 'global.backend fallback seat + Workman',
+                env: seat => ({
+                    globalObj: {
+                        stage: {},
+                        backend: {get_default_seat: () => seat},
+                    },
+                }),
+                getInputSourceManager: () => ({currentSource: {xkbId: 'us+workman'}}),
+                wmClass: 'firefox',
+                expectKeyval: true,
+                expectShift: false,
+            },
+            {
+                name: 'Clutter.get_default_backend fallback seat + QWERTY keeps physical evdev',
+                env: seat => ({
+                    globalObj: {stage: {}},
+                    clutter: {get_default_backend: () => ({get_default_seat: () => seat})},
+                }),
+                getInputSourceManager: () => ({currentSource: {xkbId: 'us'}}),
+                wmClass: 'firefox',
+                expectKeyval: false,
+                expectShift: false,
+            },
+            {
+                name: 'throwing input source manager falls back safely to physical evdev',
+                env: seat => ({
+                    globalObj: {backend: {get_default_seat: () => seat}},
+                }),
+                getInputSourceManager: () => {
+                    throw new Error('manager unavailable');
+                },
+                wmClass: 'firefox',
+                expectKeyval: false,
+                expectShift: false,
+            },
+        ];
+
+        for (const tc of cases) {
+            const tracker = createManualTracker();
+            const device = createMockDevice();
+            const seat = {create_virtual_device: () => device};
+            const controller = new VirtualPasteController({
+                tracker,
+                getSeat: () => resolveDefaultSeat(tc.env(seat)),
+                getMonotonicTimeUs: () => 100000,
+                getFocusWmClass: () => tc.wmClass,
+                getActiveXkbLayout: () => resolveActiveXkbLayout(tc.getInputSourceManager),
+                keyvalV: KEYVAL_V,
+                isObjectDisposed: obj => Boolean(obj?.disposed),
+                keyDeviceType: 1,
+                keyStates: KEY_STATES,
+                isTerminalWmClass,
+            });
+
+            assertEqual(controller.checkAvailability(), true, `${tc.name}: seat must be available`);
+            assertEqual(controller.schedulePaste(), true, `${tc.name}: paste must schedule`);
+            tracker.flushTimers();
+
+            if (tc.expectKeyval) {
+                assertEqual(device.keyvalCalls.length, 2, `${tc.name}: must send v via notify_keyval`);
+                assertDeepEqual(device.keyvalCalls, [
+                    [110000, KEYVAL_V, 1],
+                    [115000, KEYVAL_V, 0],
+                ], `${tc.name}: keyval press/release must match KEY_v`);
+                const expectedModifiers = tc.expectShift
+                    ? [
+                        {timeUs: 100000, keycode: EVDEV_KEY_LEFTCTRL, state: 1},
+                        {timeUs: 105000, keycode: EVDEV_KEY_LEFTSHIFT, state: 1},
+                        {timeUs: 120000, keycode: EVDEV_KEY_LEFTSHIFT, state: 0},
+                        {timeUs: 125000, keycode: EVDEV_KEY_LEFTCTRL, state: 0},
+                    ]
+                    : [
+                        {timeUs: 100000, keycode: EVDEV_KEY_LEFTCTRL, state: 1},
+                        {timeUs: 125000, keycode: EVDEV_KEY_LEFTCTRL, state: 0},
+                    ];
+                assertDeepEqual(device.keyCalls, expectedModifiers, `${tc.name}: modifiers must use notify_key`);
+            } else {
+                assertEqual(device.keyvalCalls.length, 0, `${tc.name}: must not call notify_keyval`);
+                assertDeepEqual(device.keyCalls, [
+                    {timeUs: 100000, keycode: EVDEV_KEY_LEFTCTRL, state: 1},
+                    {timeUs: 110000, keycode: EVDEV_KEY_V, state: 1},
+                    {timeUs: 115000, keycode: EVDEV_KEY_V, state: 0},
+                    {timeUs: 125000, keycode: EVDEV_KEY_LEFTCTRL, state: 0},
+                ], `${tc.name}: must use physical EVDEV_KEY_V`);
+            }
+
+            tracker.dispose();
+        }
     });
 });
 
