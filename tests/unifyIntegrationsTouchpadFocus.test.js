@@ -366,7 +366,7 @@ describe('Integrations IA Unification, Touchpad App Profiles, and Focus Alignmen
         const insetProfileRow = findWidgets(focusBuilt.widget, w => w instanceof Adw.ComboRow)
             .find(r => r.title === 'Inset Focus Layout Profile');
         const salahBufferRow = findWidgets(focusBuilt.widget, w => w instanceof Adw.SpinRow)
-            .find(r => r.title === 'Prayer Buffer (Minutes)');
+            .find(r => r.title === 'Prayer Buffer (min)');
 
         assert(Boolean(insetProfileRow) && Boolean(salahBufferRow), 'Expected Focus integration sub-option rows');
         assertEqual(insetProfileRow.sensitive, false, 'Inset profile row must be insensitive when synergy-inset-focus-mode is false');

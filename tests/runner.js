@@ -84,6 +84,7 @@ import './i18n.test.js';
 import './managerSettingsCoverage.test.js';
 import './uiAccessibilityAndFocus.test.js';
 import './unifyIntegrationsTouchpadFocus.test.js';
+import './managerCopyLint.test.js';
 
 const loop = new GLib.MainLoop(null, false);
 let exitCode = 1;

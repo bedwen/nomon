@@ -95,7 +95,7 @@ export function createAppearanceHubPage({tracker, callbacks = {}} = {}) {
     });
     const openDialogRow = new Adw.ActionRow({
         title: 'Open Full Color Picker',
-        subtitle: 'Edit custom hex values, swatches, and preview changes side-by-side.',
+        subtitle: 'Edit custom color codes, swatches, and preview changes side-by-side.',
         use_markup: false,
     });
     const openDialogBtn = new Gtk.Button({
@@ -347,11 +347,11 @@ export function createProfilesBackupHubPage({tracker, callbacks = {}} = {}) {
 
     const backupGroup = new Adw.PreferencesGroup({
         title: escapePangoMarkup('Settings Backup & Restore'),
-        description: 'Export or restore extension settings, appearance theme configuration, and active extension states offline as JSON.',
+        description: 'Export or restore extension settings, appearance theme configuration, and active extension states offline using a local backup file.',
     });
     const exportRow = new Adw.ActionRow({
         title: 'Export Backup…',
-        subtitle: 'Save settings, theme config, and enabled extensions to a local JSON file.',
+        subtitle: 'Save settings, theme config, and enabled extensions to a local backup file.',
         use_markup: false,
     });
     const exportBtn = new Gtk.Button({
@@ -364,7 +364,7 @@ export function createProfilesBackupHubPage({tracker, callbacks = {}} = {}) {
 
     const importRow = new Adw.ActionRow({
         title: 'Import Backup…',
-        subtitle: 'Preview and restore settings, theme config, and extension states from JSON.',
+        subtitle: 'Preview and restore settings, theme config, and extension states from a local backup file.',
         use_markup: false,
     });
     const importBtn = new Gtk.Button({

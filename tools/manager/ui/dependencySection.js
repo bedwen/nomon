@@ -28,7 +28,7 @@ export function buildDependencySection({
     onRefreshDependencies,
 }) {
     const group = new Adw.PreferencesGroup({
-        title: 'CLI Dependencies &amp; Security Updates',
+        title: 'Helper Tools &amp; Security Updates',
         description: 'Checked offline from your local package cache without network access.',
         visible: false,
     });
@@ -54,13 +54,13 @@ export function buildDependencySection({
     const refreshBtn = new Gtk.Button({
         icon_name: 'view-refresh-symbolic',
         valign: Gtk.Align.CENTER,
-        tooltip_text: 'Re-check local package cache for CLI tool updates',
+        tooltip_text: 'Re-check local package cache for helper tool updates',
         css_classes: ['flat'],
     });
     setButtonAccessibleLabel(
         refreshBtn,
-        'Refresh CLI dependencies',
-        'Re-check local package cache for CLI tool updates'
+        'Refresh helper tools',
+        'Re-check local package cache for helper tool updates'
     );
     tracker.connect(refreshBtn, 'clicked', () => {
         const ext = getSelectedExtension();
@@ -80,7 +80,7 @@ export function buildDependencySection({
  */
 export function createDependencyLoadingRow() {
     const loadingRow = new Adw.ActionRow({
-        title: 'Scanning local CLI tools…',
+        title: 'Scanning local helper tools…',
         subtitle: 'Reading installed versions and local distro cache (offline).',
         use_markup: false,
     });
@@ -99,7 +99,7 @@ export function createDependencyErrorRow(errorMessage = null) {
         ? errorMessage.trim()
         : 'Local dependency detection failed. Click refresh to try again.';
     const row = new Adw.ActionRow({
-        title: 'Unable to check CLI dependencies',
+        title: 'Unable to check helper tools',
         subtitle,
         use_markup: false,
     });
@@ -239,7 +239,7 @@ export function syncDependencyGroup(state, ext, {
     if (report.error) {
         if (state.updatesBtn)
             state.updatesBtn.visible = false;
-        const errorDesc = 'Offline CLI dependency check failed. Use the refresh button to retry.';
+        const errorDesc = 'Offline helper tool check failed. Use the refresh button to retry.';
         if (state.lastDescription !== errorDesc) {
             state.lastDescription = errorDesc;
             state.depsGroup.description = errorDesc;
@@ -267,8 +267,8 @@ export function syncDependencyGroup(state, ext, {
         ? 'local version baseline'
         : `${report.backend} local cache`;
     const nextDesc = report.pendingCount > 0
-        ? `${report.pendingCount} CLI tool update(s) detected via ${sourceLabel} (offline).`
-        : `All installed CLI tools are up to date via ${sourceLabel} (offline).`;
+        ? `${report.pendingCount} helper tool update(s) detected via ${sourceLabel} (offline).`
+        : `All installed helper tools are up to date via ${sourceLabel} (offline).`;
     if (state.lastDescription !== nextDesc) {
         state.lastDescription = nextDesc;
         state.depsGroup.description = nextDesc;

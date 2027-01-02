@@ -60,9 +60,9 @@ const UDEV_RULE_PATH = TOUCHPAD_UDEV_RULE_PATH;
 const UDEV_GROUP_NAME = TOUCHPAD_UDEV_GROUP_NAME;
 
 const INPUT_MODE_OPTIONS = [
-    {id: 'gesture', label: 'Zero-Root Gestures (Pure GJS)'},
-    {id: 'auto', label: 'Auto (Physical if udev active)'},
-    {id: 'physical', label: 'Physical Surface (udev)'},
+    {id: 'gesture', label: 'Standard Gestures (No Setup Required)'},
+    {id: 'auto', label: 'Auto (Physical Surface When Set Up)'},
+    {id: 'physical', label: 'Physical Surface (Optional Setup)'},
 ];
 
 const ACTIVATION_MODE_OPTIONS = [
@@ -1205,7 +1205,7 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
     // 4. Physical Surface Setup Diagnostics (async via Manager callbacks; zero ../services/ imports)
     const diagnosticsGroup = new Adw.PreferencesGroup({
         title: 'Physical Surface Setup Diagnostics',
-        description: 'Verify the optional read-only udev rule, group membership, and one-shot hardware probe without modifying system files.',
+        description: 'Verify optional hardware permissions and touchpad access without modifying system files.',
     });
 
     const checkBtn = new Gtk.Button({
@@ -1215,7 +1215,7 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
     });
     const checkRow = new Adw.ActionRow({
         title: 'Verify Physical Surface Setup',
-        subtitle: 'Run a read-only async check for udev permissions and touchpad access.',
+        subtitle: 'Run a read-only check for hardware permissions and touchpad access.',
         title_lines: 2,
         subtitle_lines: 4,
         use_markup: false,
@@ -1230,7 +1230,7 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
     });
     const statusRow = new Adw.ActionRow({
         title: 'Not checked yet',
-        subtitle: 'Click Check Setup to inspect udev rule status, nomon-touchpad group membership, and touchpad probe output.',
+        subtitle: 'Click Check Setup to inspect hardware permission status, device group access, and touchpad detection.',
         title_lines: 2,
         subtitle_lines: 6,
         use_markup: false,
@@ -1240,7 +1240,7 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
 
     const manualSetupExpander = new Adw.ExpanderRow({
         title: 'Manual Setup Command',
-        subtitle: 'Inspect and copy the read-only udev setup command to run in a terminal. Nomon never runs sudo or pkexec.',
+        subtitle: 'Inspect and copy the read-only permission setup command to run in a terminal. Nomon never runs sudo or pkexec.',
         use_markup: false,
     });
     const copyCmdBtn = new Gtk.Button({
@@ -1248,7 +1248,7 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
         valign: Gtk.Align.CENTER,
     });
     const commandRow = new Adw.ActionRow({
-        title: 'Install Read-Only udev Rule',
+        title: 'Install Read-Only Permission Rule',
         title_lines: 2,
         subtitle_lines: 8,
         use_markup: false,
@@ -1301,7 +1301,7 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
         checkBtn.label = 'Checking…';
         statusIcon.icon_name = 'system-search-symbolic';
         statusRow.title = 'Checking setup…';
-        statusRow.subtitle = 'Verifying udev rule, nomon-touchpad group membership, and one-shot hardware probe…';
+        statusRow.subtitle = 'Verifying hardware permissions, device group access, and touchpad detection…';
 
         Promise.resolve(callbacks.onRunTouchpadDiagnostics(cancellable))
             .then(result => {
@@ -1360,13 +1360,13 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
     // 5. Read-Only Permissions Disclosure
     const permissionsGroup = new Adw.PreferencesGroup({
         title: 'Read-Only Permissions Disclosure',
-        description: 'Nomon Touchpad works zero-root in Gesture mode. Physical Surface mode uses an optional read-only udev rule.',
+        description: 'Nomon Touchpad works out of the box in Standard Gestures mode. Physical Surface mode uses an optional read-only permission rule.',
     });
 
     const disclosureItems = [
         {
             icon: 'preferences-system-details-symbolic',
-            title: 'Zero-root Gesture mode',
+            title: 'Standard Gestures mode',
             subtitle: 'Runs directly inside GNOME Shell with zero elevated setup or device rules.',
         },
         {

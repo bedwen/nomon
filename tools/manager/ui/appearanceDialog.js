@@ -329,7 +329,7 @@ export function showAppearanceDialog(parentWindow, {
 
     const customSurfaceRow = new Adw.ActionRow({
         title: 'Custom Surface Color',
-        subtitle: 'Pick a color or enter a hex value (text contrast adjusts automatically).',
+        subtitle: 'Pick a color or enter a color code (text contrast adjusts automatically).',
     });
     const surfacePicker = createColorPickerControl({
         scope: dialogScope,
@@ -395,7 +395,7 @@ export function showAppearanceDialog(parentWindow, {
 
     const customAccentRow = new Adw.ActionRow({
         title: 'Custom Accent Color',
-        subtitle: 'Pick a color or enter a hex value (for example #78aeed).',
+        subtitle: 'Pick a color or enter a color code (for example #78aeed).',
     });
     const accentPicker = createColorPickerControl({
         scope: dialogScope,

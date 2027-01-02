@@ -1258,7 +1258,7 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
         tracker,
         settings,
         key: 'reminder-minutes',
-        title: 'Reminder Lead Time (Minutes)',
+        title: 'Reminder Lead Time (min)',
         subtitle: 'Notify this many minutes before the prayer begins (default: 15).',
         min: 1,
         max: 60,
@@ -1305,7 +1305,7 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
         tracker,
         settings,
         key: 'silent-mode-duration-minutes',
-        title: 'Silent Mode Duration (Minutes)',
+        title: 'Silent Mode Duration (min)',
         subtitle: 'Automatically restore audio after this duration unless you unmute manually.',
         min: 1,
         max: 60,
@@ -1341,7 +1341,7 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
 
     // 7. Fine-Tuning Offsets
     const offsetsGroup = new Adw.PreferencesGroup({
-        title: 'Fine-Tuning Offsets (Minutes)',
+        title: 'Fine-Tuning Offsets (min)',
         description: 'Add manual minute adjustments (-30 to +30) to align with a local timetable.',
     });
     for (const spec of OFFSET_ROWS) {
