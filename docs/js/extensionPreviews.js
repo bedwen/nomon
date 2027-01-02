@@ -1,10 +1,11 @@
 import {
  COMMAND_PREVIEW_ITEMS,
+ SALAH_CITIES,
  SALAH_SCHEDULE,
  SHELF_TTL_OPTIONS,
  TOUCHPAD_EDGES,
  TOUCHPAD_GRID_ACTIONS,
-} from './presets.js?v=20';
+} from './presets.js?v=21';
 function formatTtlBadge(minutes) {
  if (minutes === -1)
   return 'On Logout';
@@ -173,9 +174,10 @@ export function renderSalahInteractive(container, state, {onChange, showToast, c
  titleWrap.className = 'ext-preview-title-wrap';
  const title = document.createElement('strong');
  title.textContent = 'Nomon Salah';
+ const activeCity = SALAH_CITIES.find(c => c.id === state.salahCityId) || SALAH_CITIES[0];
  const sub = document.createElement('span');
  sub.className = 'ext-preview-note';
- sub.textContent = 'Offline solar ephemeris';
+ sub.textContent = `${activeCity.name} · 140 offline city presets`;
  titleWrap.append(title, sub);
  const rightStatus = document.createElement('div');
  rightStatus.className = 'salah-status-wrap';
@@ -192,12 +194,61 @@ export function renderSalahInteractive(container, state, {onChange, showToast, c
  }
  header.append(titleWrap, rightStatus);
  root.appendChild(header);
+ const cityBar = document.createElement('div');
+ cityBar.className = 'salah-city-bar';
+ const cityInput = document.createElement('input');
+ cityInput.type = 'search';
+ cityInput.className = 'salah-city-input';
+ cityInput.value = state.salahCityQuery || '';
+ cityInput.placeholder = 'Search 140 offline city presets…';
+ cityInput.setAttribute('aria-label', 'Search 140 offline city presets');
+ const cityList = document.createElement('div');
+ cityList.className = 'salah-city-list';
+ cityList.setAttribute('role', 'group');
+ cityList.setAttribute('aria-label', 'Offline city presets');
+ const renderCities = () => {
+  cityList.textContent = '';
+  const q = (state.salahCityQuery || '').trim().toLowerCase();
+  const matches = SALAH_CITIES.filter(c => !q || `${c.name} ${c.region}`.toLowerCase().includes(q));
+  if (matches.length === 0) {
+   const empty = document.createElement('span');
+   empty.className = 'ext-preview-note';
+   empty.textContent = 'No matching sample city';
+   cityList.appendChild(empty);
+   return;
+  }
+  for (const city of matches) {
+   const isCurrentCity = city.id === activeCity.id;
+   const btn = makeButton(
+    `salah-city-chip${isCurrentCity ? ' is-active' : ''}`,
+    city.name,
+    event => {
+     event.stopPropagation();
+     state.salahCityId = city.id;
+     showToast?.(`City preset: ${city.name} (offline)`);
+     onChange?.();
+    },
+    {'aria-pressed': isCurrentCity}
+   );
+   cityList.appendChild(btn);
+  }
+ };
+ cityInput.addEventListener('click', event => event.stopPropagation());
+ cityInput.addEventListener('input', event => {
+  event.stopPropagation();
+  state.salahCityQuery = cityInput.value;
+  renderCities();
+ });
+ renderCities();
+ cityBar.append(cityInput, cityList);
+ root.appendChild(cityBar);
  const schedule = document.createElement('div');
  schedule.className = 'salah-grid';
  schedule.setAttribute('role', 'list');
  schedule.setAttribute('aria-label', 'Offline prayer schedule');
- for (const prayer of SALAH_SCHEDULE) {
+ SALAH_SCHEDULE.forEach((prayer, idx) => {
   const isCurrent = prayer.id === state.salahSelectedId;
+  const pTimeText = activeCity.times?.[idx] || prayer.time;
   const card = document.createElement('button');
   card.type = 'button';
   card.setAttribute('role', 'listitem');
@@ -208,16 +259,16 @@ export function renderSalahInteractive(container, state, {onChange, showToast, c
   pName.textContent = prayer.name;
   const pTime = document.createElement('span');
   pTime.className = 'salah-slot-time';
-  pTime.textContent = prayer.time;
+  pTime.textContent = pTimeText;
   card.append(pName, pTime);
   card.addEventListener('click', event => {
    event.stopPropagation();
    state.salahSelectedId = prayer.id;
-   showToast?.(`Selected ${prayer.name} (${prayer.time})`);
+   showToast?.(`Selected ${prayer.name} (${pTimeText})`);
    onChange?.();
   });
   schedule.appendChild(card);
- }
+ });
  root.appendChild(schedule);
  const actions = document.createElement('div');
  actions.className = 'ext-preview-actions';

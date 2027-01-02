@@ -1,5 +1,6 @@
 import {
  AGENDA_ITEMS,
+ APP_MIXER_STREAMS,
  AUDIO_OUTPUT_DEVICES,
  DEFAULT_PILL_ITEMS,
  ICON_MIC,
@@ -11,13 +12,13 @@ import {
  MEDIA_TRACKS,
  POWER_PROFILES,
  SCENE_HINTS,
-} from './presets.js?v=20';
+} from './presets.js?v=21';
 import {
  replaceSvgChildren,
  setOverlayInteractivity,
  updateSvgIcon,
-} from './domHelpers.js?v=20';
-import {getPhaseLabelText} from './focusPreview.js?v=20';
+} from './domHelpers.js?v=21';
+import {getPhaseLabelText} from './focusPreview.js?v=21';
 export function createStageController({
  state,
  elements,
@@ -72,6 +73,8 @@ export function createStageController({
   expVolumeText,
   expAudioOutBtn,
   expAudioOutMenu,
+  expAppMixerBtn,
+  expAppMixerDrawer,
   expMicBtn,
   expBrightnessRange,
   expBrightnessText,
@@ -393,6 +396,39 @@ export function createStageController({
    expAudioOutMenu.appendChild(btn);
   }
  }
+ function renderAppMixerDrawer() {
+  if (!expAppMixerDrawer)
+   return;
+  expAppMixerDrawer.hidden = !state.appMixerOpen;
+  if (!state.appMixerOpen)
+   return;
+  if (expAppMixerDrawer.childElementCount === APP_MIXER_STREAMS.length)
+   return;
+  expAppMixerDrawer.textContent = '';
+  for (const stream of APP_MIXER_STREAMS) {
+   const row = document.createElement('div');
+   row.className = 'exp-app-mixer-row';
+   const name = document.createElement('span');
+   name.textContent = stream.label;
+   const val = state.appMixerVolumes[stream.id] ?? stream.volume;
+   const slider = document.createElement('input');
+   slider.type = 'range';
+   slider.min = '0';
+   slider.max = '100';
+   slider.value = String(val);
+   slider.setAttribute('aria-label', `${stream.label} volume`);
+   const pct = document.createElement('span');
+   pct.textContent = `${val}%`;
+   slider.addEventListener('input', event => {
+    event.stopPropagation();
+    const next = Number(slider.value);
+    state.appMixerVolumes[stream.id] = next;
+    pct.textContent = `${next}%`;
+   });
+   row.append(name, slider, pct);
+   expAppMixerDrawer.appendChild(row);
+  }
+ }
  function renderPillEditor() {
   expEditorChips.textContent = '';
   for (const item of state.pillItems) {
@@ -415,6 +451,7 @@ export function createStageController({
   state.editPillOpen = false;
   state.calendarOpen = false;
   state.audioOutMenuOpen = false;
+  state.appMixerOpen = false;
   state.focusAppOpen = false;
   state.focusTagMenuOpen = false;
   state.micro = false;
@@ -531,6 +568,11 @@ export function createStageController({
   if (expAudioOutBtn)
    expAudioOutBtn.setAttribute('aria-expanded', String(state.audioOutMenuOpen));
   renderAudioOutMenu();
+  if (expAppMixerBtn) {
+   expAppMixerBtn.setAttribute('aria-expanded', String(state.appMixerOpen));
+   expAppMixerBtn.classList.toggle('is-active', state.appMixerOpen);
+  }
+  renderAppMixerDrawer();
   if (expMicBtn) {
    expMicBtn.setAttribute('aria-pressed', String(state.micMuted));
    expMicBtn.classList.toggle('is-muted', state.micMuted);
@@ -836,6 +878,17 @@ export function createStageController({
    expAudioOutBtn.addEventListener('click', event => {
     event.stopPropagation();
     state.audioOutMenuOpen = !state.audioOutMenuOpen;
+    if (state.audioOutMenuOpen)
+     state.appMixerOpen = false;
+    render();
+   });
+  }
+  if (expAppMixerBtn) {
+   expAppMixerBtn.addEventListener('click', event => {
+    event.stopPropagation();
+    state.appMixerOpen = !state.appMixerOpen;
+    if (state.appMixerOpen)
+     state.audioOutMenuOpen = false;
     render();
    });
   }
@@ -930,10 +983,15 @@ export function createStageController({
     state.audioOutMenuOpen = false;
     dirty = true;
    }
+   if (state.appMixerOpen && !isInside(expAppMixerDrawer) && !isInside(expAppMixerBtn)) {
+    state.appMixerOpen = false;
+    dirty = true;
+   }
    if (state.expanded && !isInside(islandShell)) {
     state.expanded = false;
     state.editPillOpen = false;
     state.calendarOpen = false;
+    state.appMixerOpen = false;
     dirty = true;
    }
    if (dirty)
@@ -994,6 +1052,7 @@ export function createStageController({
     state.expanded = false;
     state.editPillOpen = false;
     state.calendarOpen = false;
+    state.appMixerOpen = false;
     render();
     restoreFocusSafely(returnTarget, islandCompactBtn, getActiveSceneTab());
    } else if (

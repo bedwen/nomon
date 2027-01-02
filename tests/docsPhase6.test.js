@@ -346,4 +346,91 @@ describe('Docs Phase 6 — UX, Interactive Previews, Brand Neutrality & CSP', ()
         assert(stageReflowIdx > writeTransformIdx, 'runWindowFlip() must preserve stage.getBoundingClientRect() after the write loop');
         assert(rafIdx > stageReflowIdx, 'runWindowFlip() must preserve requestAnimationFrame transition flow');
     });
+
+    test('maintains showcase feature parity with PR #203–#220 across Island mixer, File radial nav, Salah city picker, Suite cards, Manager settings, and 350 KiB budget', () => {
+        const radialWheelJs = readRepoFile('docs', 'js', 'radialWheel.js');
+        const domElementsJs = readRepoFile('docs', 'js', 'domElements.js');
+
+        // 1. Island per-app audio mixer preview
+        assert(
+            /<button[^>]*id="expAppMixerBtn"[^>]*aria-expanded="false"[^>]*aria-controls="expAppMixerDrawer"[^>]*aria-label="Toggle per-app audio mixer"/.test(indexHtml),
+            'docs/index.html must define #expAppMixerBtn with valid ARIA attributes'
+        );
+        assert(
+            /<div[^>]*id="expAppMixerDrawer"[^>]*role="group"[^>]*aria-label="Per-app audio mixer"/.test(indexHtml),
+            'docs/index.html must define #expAppMixerDrawer scrollable drawer container'
+        );
+        assert(
+            domElementsJs.includes("expAppMixerBtn: document.getElementById('expAppMixerBtn')") &&
+            domElementsJs.includes("expAppMixerDrawer: document.getElementById('expAppMixerDrawer')"),
+            'domElements.js must query #expAppMixerBtn and #expAppMixerDrawer'
+        );
+        assert(
+            presetsJs.includes('export const APP_MIXER_STREAMS') &&
+            stagePreviewJs.includes('function renderAppMixerDrawer()') &&
+            stagePreviewJs.includes("expAppMixerBtn.setAttribute('aria-expanded'"),
+            'presets.js and stagePreview.js must render and synchronize the per-app audio mixer drawer'
+        );
+        assert(
+            stylesCss.includes('.exp-app-mixer-drawer{') && stylesCss.includes('overflow-y:auto'),
+            'docs/styles.css must style .exp-app-mixer-drawer as a scrollable drawer'
+        );
+
+        // 2. Nomon File radial wheel keyboard navigation & contextual hints
+        assert(!indexHtml.includes('>Esc to cancel<'), 'docs/index.html #radialHubSub must replace static "Esc to cancel" with contextual keyboard hints');
+        assert(!radialWheelJs.includes("'Esc to cancel'"), 'docs/js/radialWheel.js must replace static "Esc to cancel" with contextual keyboard hints');
+        assert(radialWheelJs.includes('function getRadialHint('), 'docs/js/radialWheel.js must compute dynamic contextual keyboard hints');
+        for (const key of ['ArrowUp', 'ArrowDown', 'ArrowRight', 'ArrowLeft', 'Backspace']) {
+            assert(radialWheelJs.includes(`'${key}'`), `docs/js/radialWheel.js must support ${key} keyboard navigation`);
+        }
+
+        // 3. Nomon Salah interactive offline city picker (140 offline city presets, globally balanced)
+        assert(presetsJs.includes('export const SALAH_CITIES'), 'docs/js/presets.js must export globally balanced SALAH_CITIES');
+        for (const city of ['London', 'New York', 'Cairo', 'Istanbul', 'Tokyo', 'Jakarta', 'Sydney', 'São Paulo']) {
+            assert(presetsJs.includes(`name: '${city}'`), `SALAH_CITIES must include globally balanced city ${city}`);
+        }
+        assert(
+            extensionPreviewsJs.includes('140 offline city presets') &&
+            extensionPreviewsJs.includes('salah-city-input') &&
+            extensionPreviewsJs.includes('salah-city-chip'),
+            'renderSalahInteractive must render a searchable 140 offline city presets picker'
+        );
+
+        // 4. Suite descriptions & Manager settings definitions parity
+        assert(/per-app audio mixer/i.test(indexHtml), 'Island Suite card must mention per-app audio mixer');
+        assert(/layout-aware virtual auto-paste/i.test(indexHtml), 'Clip Suite card must mention layout-aware virtual auto-paste');
+        assert(/multi-MIME image/i.test(indexHtml), 'Clip Suite card must mention multi-MIME image clipboard support');
+        assert(/140 offline city presets/i.test(indexHtml), 'Salah Suite card must mention 140 offline city presets');
+
+        for (const key of [
+            'show-app-volume-mixer',
+            'show-workspace-indicator',
+            'show-system-stats',
+            'auto-paste',
+            'multi-mime-images',
+            'synergy-inset-focus-profile',
+            'synergy-salah-buffer-minutes',
+            'city-preset',
+        ]) {
+            assert(presetsJs.includes(`key: '${key}'`), `MANAGER_SETTINGS_DEFS must include ${key}`);
+        }
+
+        // 5. Uncompressed docs/ size budget <= 350 KiB (358400 bytes)
+        let totalDocsBytes = 0;
+        const measureDir = dirFile => {
+            const enumerator = dirFile.enumerate_children('standard::name,standard::type,standard::size', Gio.FileQueryInfoFlags.NONE, null);
+            let info;
+            while ((info = enumerator.next_file(null)) !== null) {
+                if (info.get_file_type() === Gio.FileType.DIRECTORY)
+                    measureDir(dirFile.get_child(info.get_name()));
+                else
+                    totalDocsBytes += info.get_size();
+            }
+        };
+        measureDir(Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, 'docs'])));
+        assert(
+            totalDocsBytes <= 358400,
+            `docs/ uncompressed size must remain <= 350 KiB (358400 bytes), got ${totalDocsBytes} bytes`
+        );
+    });
 });

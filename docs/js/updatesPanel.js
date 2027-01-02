@@ -1,4 +1,4 @@
-import {SVG_NS} from './presets.js?v=20';
+import {SVG_NS} from './presets.js?v=21';
 const UPDATES_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const UPDATES_INITIAL_BATCH = 12;
 const UPDATES_SCROLL_BATCH = 12;
