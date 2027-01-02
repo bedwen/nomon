@@ -43,6 +43,7 @@ import {
 import {setButtonAccessibleLabel} from '../uiHelpers.js';
 import {
     bindComboRow,
+    createTabbedSettingsContainer,
     bindSpinRow,
     bindSwitchRow,
     createUnavailableSettingsPage,
@@ -719,10 +720,16 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
     }
 
     const interfaceSettings = loadInterfaceSettings();
-    const page = new Adw.PreferencesPage({
-        title: PAGE_TITLE,
-        icon_name: 'preferences-system-time-symbolic',
-    });
+    const {container, pages} = createTabbedSettingsContainer([
+        {name: 'location', title: 'Location & Times', iconName: 'find-location-symbolic'},
+        {name: 'calculation', title: 'Calculation & Offsets', iconName: 'accessories-calculator-symbolic'},
+        {name: 'notifications', title: 'Notifications & Silent', iconName: 'preferences-system-notifications-symbolic'},
+    ]);
+    const {
+        location: locationPage,
+        calculation: calculationPage,
+        notifications: notificationsPage,
+    } = pages;
 
     // 1. Offline Privacy & Accuracy Notice
     const noticeGroup = new Adw.PreferencesGroup({
@@ -768,7 +775,7 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
     technicalDetailsRow.add_row(twilightNoteRow);
     technicalDetailsRow.add_row(calendarNoteRow);
     noticeGroup.add(technicalDetailsRow);
-    page.add(noticeGroup);
+    locationPage.add(noticeGroup);
 
     // 2. Location Setup
     const locationGroup = new Adw.PreferencesGroup({
@@ -1065,7 +1072,7 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
         max: 9000,
         step: 10,
     }));
-    page.add(locationGroup);
+    locationPage.add(locationGroup);
 
     // 3. Today's Prayer Times Preview
     const previewGroup = new Adw.PreferencesGroup({
@@ -1121,7 +1128,7 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
     tracker.connect(monthlyTimetableBtn, 'clicked', () => {
         if (!tracker.disposed) {
             openMonthlyTimetableDialog({
-                parentWidget: page,
+                parentWidget: container,
                 settings,
                 interfaceSettings,
                 parentTracker: tracker,
@@ -1208,7 +1215,7 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
         });
     }
     updatePreview();
-    page.add(previewGroup);
+    locationPage.add(previewGroup);
 
     // 4. Calculation & Calendar
     const calcGroup = new Adw.PreferencesGroup({
@@ -1239,7 +1246,7 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
         min: -1,
         max: 1,
     }));
-    page.add(calcGroup);
+    calculationPage.add(calcGroup);
 
     // 5. Reminders & Notifications
     const notifGroup = new Adw.PreferencesGroup({
@@ -1286,7 +1293,7 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
     notifGroup.add(leadRow);
     notifGroup.add(atTimeRow);
     notifGroup.add(soundRow);
-    page.add(notifGroup);
+    notificationsPage.add(notifGroup);
 
     // 6. Silent Prayer Mode (Opt-in, default OFF)
     const silentGroup = new Adw.PreferencesGroup({
@@ -1330,7 +1337,7 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
     silentGroup.add(silentEnabledRow);
     silentGroup.add(silentDurationRow);
     silentGroup.add(pauseMediaRow);
-    page.add(silentGroup);
+    notificationsPage.add(silentGroup);
 
     // 7. Fine-Tuning Offsets
     const offsetsGroup = new Adw.PreferencesGroup({
@@ -1347,10 +1354,10 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
             max: 30,
         }));
     }
-    page.add(offsetsGroup);
+    calculationPage.add(offsetsGroup);
 
     return {
-        widget: page,
+        widget: container,
         title: PAGE_TITLE,
     };
 }

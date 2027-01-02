@@ -2034,7 +2034,7 @@ describe('Salah Extension: Offline Global City Presets & Consistent Onboarding',
                 settings: mockSettings,
                 tracker,
             });
-            assert(page instanceof Adw.PreferencesPage, 'buildSalahSettingsPage must return an Adw.PreferencesPage');
+            assert(page instanceof Gtk.Box, 'buildSalahSettingsPage must return a tabbed Gtk.Box container');
 
             // Walk widget tree to locate City ComboRow and custom coordinate rows
             let cityRow = null;

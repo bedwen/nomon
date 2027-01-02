@@ -15,6 +15,7 @@ import {
     bindSpinRow,
     bindSwitchRow,
     createShortcutRecorderRow,
+    createTabbedSettingsContainer,
     createUnavailableSettingsPage,
     safeGetString,
 } from './settingsHelpers.js';
@@ -466,7 +467,16 @@ export function buildFileSettingsPage({extension, settings, tracker, callbacks =
         };
     }
 
-    const page = new Adw.PreferencesPage();
+    const {container, pages} = createTabbedSettingsContainer([
+        {name: 'general', title: 'General & Output', iconName: 'preferences-system-symbolic'},
+        {name: 'recipes', title: 'Custom Recipes', iconName: 'view-list-symbolic'},
+        {name: 'limits', title: 'Limits & Integration', iconName: 'system-file-manager-symbolic'},
+    ]);
+    const {
+        general: generalPage,
+        recipes: recipesPage,
+        limits: limitsPage,
+    } = pages;
 
     // 1. Trigger & Shortcut
     const triggerGroup = new Adw.PreferencesGroup({
@@ -501,7 +511,7 @@ export function buildFileSettingsPage({extension, settings, tracker, callbacks =
     bindSwitchRow(tracker, dragDropCapsuleRow, settings, 'enable-drag-drop-capsule');
     triggerGroup.add(dragDropCapsuleRow);
 
-    page.add(triggerGroup);
+    generalPage.add(triggerGroup);
 
     // 2. Output & Presets
     const outputGroup = new Adw.PreferencesGroup({
@@ -551,7 +561,7 @@ export function buildFileSettingsPage({extension, settings, tracker, callbacks =
     bindComboRow(tracker, videoPresetRow, settings, 'video-compress-preset', VIDEO_PRESET_OPTIONS);
     outputGroup.add(videoPresetRow);
 
-    page.add(outputGroup);
+    generalPage.add(outputGroup);
 
     // 3. Limits & Updates
     const limitsGroup = new Adw.PreferencesGroup({
@@ -599,7 +609,7 @@ export function buildFileSettingsPage({extension, settings, tracker, callbacks =
     bindSwitchRow(tracker, notifyUpdatesRow, settings, 'notify-tool-updates');
     limitsGroup.add(notifyUpdatesRow);
 
-    page.add(limitsGroup);
+    limitsPage.add(limitsGroup);
 
     // 4. Files Integration
     const integrationGroup = new Adw.PreferencesGroup({
@@ -630,13 +640,13 @@ export function buildFileSettingsPage({extension, settings, tracker, callbacks =
     initialized = true;
     integrationGroup.add(nautilusRow);
 
-    page.add(integrationGroup);
+    limitsPage.add(integrationGroup);
 
     // 5. Custom Recipes (Safe Chained Workflows)
-    page.add(buildCustomRecipesGroup({settings, tracker}));
+    recipesPage.add(buildCustomRecipesGroup({settings, tracker}));
 
     return {
-        widget: page,
+        widget: container,
         title: PAGE_TITLE,
     };
 }

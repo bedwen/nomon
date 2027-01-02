@@ -2178,6 +2178,12 @@ export class NomonManagerWindow {
             return title.includes(query) || subtitle.includes(query);
         };
 
+        const groupMatchesQuery = group => {
+            const title = normalizeSettingsSearchText(group.title);
+            const description = normalizeSettingsSearchText(group.description);
+            return title.includes(query) || description.includes(query);
+        };
+
         this._applyingSettingsSearch = true;
         try {
             let totalMatches = 0;
@@ -2187,6 +2193,7 @@ export class NomonManagerWindow {
                 let tabMatches = 0;
                 for (const groupEntry of tab.groups) {
                     const groupBaseVisible = this._settingsSearchBaseVisible.get(groupEntry.group) ?? true;
+                    const groupMatched = groupMatchesQuery(groupEntry.group);
                     let groupMatches = 0;
 
                     for (const rowEntry of groupEntry.rows) {
@@ -2197,25 +2204,29 @@ export class NomonManagerWindow {
                         }
 
                         if (rowEntry.isExpander) {
-                            const selfMatches = rowMatches(rowEntry.row);
+                            const directSelfMatches = rowMatches(rowEntry.row);
                             let matchedChildren = 0;
+                            let directChildMatches = 0;
                             for (const childRow of rowEntry.childRows) {
                                 const childBaseVisible = this._settingsSearchBaseVisible.get(childRow) ?? true;
-                                const childMatched = childBaseVisible && (selfMatches || rowMatches(childRow));
+                                const directChildMatch = childBaseVisible && rowMatches(childRow);
+                                const childMatched = childBaseVisible && (groupMatched || directSelfMatches || directChildMatch);
                                 childRow.visible = childMatched;
                                 if (childMatched)
                                     matchedChildren += 1;
+                                if (directChildMatch)
+                                    directChildMatches += 1;
                             }
-                            const expMatched = selfMatches || matchedChildren > 0;
+                            const expMatched = groupMatched || directSelfMatches || matchedChildren > 0;
                             rowEntry.row.visible = expMatched;
-                            if (matchedChildren > 0)
+                            if (directChildMatches > 0 || (directSelfMatches && matchedChildren > 0))
                                 rowEntry.row.expanded = true;
                             else if (this._settingsSearchBaseExpanded.has(rowEntry.row))
                                 rowEntry.row.expanded = this._settingsSearchBaseExpanded.get(rowEntry.row);
                             if (expMatched)
-                                groupMatches += Math.max(1, matchedChildren);
+                                groupMatches += (directChildMatches > 0 || directSelfMatches) ? Math.max(1, matchedChildren) : 1;
                         } else {
-                            const matched = rowMatches(rowEntry.row);
+                            const matched = groupMatched || rowMatches(rowEntry.row);
                             rowEntry.row.visible = matched;
                             if (matched)
                                 groupMatches += 1;
