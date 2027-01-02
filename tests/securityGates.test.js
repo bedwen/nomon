@@ -377,200 +377,201 @@ describe('Static Security Gates (check.sh Gate 3 & Gate 4)', () => {
         }
     }
 
+    async function runConcurrently(tasks, concurrency = 4) {
+        const results = new Array(tasks.length);
+        let nextIndex = 0;
+        const workerCount = Math.min(concurrency, tasks.length);
+        await Promise.all(Array.from({length: workerCount}, async () => {
+            while (nextIndex < tasks.length) {
+                const index = nextIndex++;
+                results[index] = await tasks[index]();
+            }
+        }));
+        return results;
+    }
+
     test('Gate 3 rejects github.event.*/inputs.* in run:, permissions: write-all, and missing persist-credentials in read-only workflows', async () => {
-        // 1. github.event.* interpolation in single-line run:
-        const eventRunRes = await runCheckInSandbox(root => {
-            writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-event.yml']), [
-                'name: Bad Event',
-                'on: [pull_request]',
-                'permissions:',
-                '  contents: read',
-                'jobs:',
-                '  test:',
-                '    runs-on: ubuntu-latest',
-                '    steps:',
-                `      - uses: ${PINNED_CHECKOUT}`,
-                '        with:',
-                '          persist-credentials: false',
-                '      - run: echo "${{ github.event.pull_request.title }}"',
-                '',
-            ].join('\n'));
-        });
-        assertEqual(eventRunRes.ok, false, 'Gate 3 must reject github.event.* in single-line run:');
-        assert(eventRunRes.stdout.includes('Unsafe expression interpolation in run: block'));
-
-        // 2. inputs.* interpolation in multi-line run: | after a blank line
-        const inputsRunRes = await runCheckInSandbox(root => {
-            writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-inputs.yml']), [
-                'name: Bad Inputs',
-                'on: [workflow_dispatch]',
-                'permissions:',
-                '  contents: read',
-                'jobs:',
-                '  test:',
-                '    runs-on: ubuntu-latest',
-                '    steps:',
-                `      - uses: ${PINNED_CHECKOUT}`,
-                '        with:',
-                '          persist-credentials: false',
-                '      - run: |',
-                '          echo "start"',
-                '',
-                '          echo "${{ inputs.tag }}"',
-                '',
-            ].join('\n'));
-        });
-        assertEqual(inputsRunRes.ok, false, 'Gate 3 must reject inputs.* in multi-line run: |');
-        assert(inputsRunRes.stdout.includes('Unsafe expression interpolation in run: block'));
-
-        // 3. permissions: write-all
-        const writeAllRes = await runCheckInSandbox(root => {
-            writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-perms.yml']), [
-                'name: Bad Perms',
-                'on: [push]',
-                'permissions: write-all',
-                'jobs:',
-                '  test:',
-                '    runs-on: ubuntu-latest',
-                '    steps:',
-                `      - uses: ${PINNED_CHECKOUT}`,
-                '        with:',
-                '          persist-credentials: false',
-                '',
-            ].join('\n'));
-        });
-        assertEqual(writeAllRes.ok, false, 'Gate 3 must reject permissions: write-all');
-        assert(writeAllRes.stdout.includes('permissions: write-all'));
-
-        // 4. Missing persist-credentials: false in read-only workflow
-        const missingPersistRes = await runCheckInSandbox(root => {
-            writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-checkout.yml']), [
-                'name: Bad Checkout',
-                'on: [pull_request]',
-                'permissions:',
-                '  contents: read',
-                'jobs:',
-                '  test:',
-                '    runs-on: ubuntu-latest',
-                '    steps:',
-                '      - name: Checkout',
-                `        uses: ${PINNED_CHECKOUT}`,
-                '      - name: Echo',
-                '        run: echo ok',
-                '',
-            ].join('\n'));
-        });
-        assertEqual(missingPersistRes.ok, false, 'Gate 3 must reject missing persist-credentials: false in read-only workflow');
-        assert(missingPersistRes.stdout.includes('Missing persist-credentials: false'));
-
-        // 5. Write workflow (contents: write) omitting persist-credentials: false is allowed (like updates-changelog.yml)
-        const writePushRes = await runCheckInSandbox(root => {
-            writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'push-ok.yml']), [
-                'name: Push OK',
-                'on: [push]',
-                'permissions:',
-                '  contents: write',
-                'jobs:',
-                '  push:',
-                '    runs-on: ubuntu-latest',
-                '    steps:',
-                '      - name: Checkout',
-                `        uses: ${PINNED_CHECKOUT}`,
-                '        with:',
-                '          ref: main',
-                '      - name: Safe env usage',
-                '        env:',
-                '          PR_TITLE: ${{ github.event.pull_request.title }}',
-                '        run: echo "$PR_TITLE"',
-                '',
-            ].join('\n'));
-        });
-        assertEqual(writePushRes.ok, true, `Gate 3 must allow contents: write checkout and env: passing: ${writePushRes.stdout}`);
-
-        // 6. github.head_ref interpolation in single-line and multi-line run: blocks
-        const headRefSingleRes = await runCheckInSandbox(root => {
-            writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-head-ref.yml']), [
-                'name: Bad Head Ref',
-                'on: [pull_request]',
-                'permissions:',
-                '  contents: read',
-                'jobs:',
-                '  test:',
-                '    runs-on: ubuntu-latest',
-                '    steps:',
-                `      - uses: ${PINNED_CHECKOUT}`,
-                '        with:',
-                '          persist-credentials: false',
-                '      - run: echo "${{ github.head_ref }}"',
-                '',
-            ].join('\n'));
-        });
-        assertEqual(headRefSingleRes.ok, false, 'Gate 3 must reject github.head_ref in single-line run:');
-        assert(headRefSingleRes.stdout.includes('Unsafe expression interpolation in run: block'));
-
-        const headRefMultiRes = await runCheckInSandbox(root => {
-            writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-head-ref-multi.yml']), [
-                'name: Bad Head Ref Multi',
-                'on: [pull_request]',
-                'permissions:',
-                '  contents: read',
-                'jobs:',
-                '  test:',
-                '    runs-on: ubuntu-latest',
-                '    steps:',
-                `      - uses: ${PINNED_CHECKOUT}`,
-                '        with:',
-                '          persist-credentials: false',
-                '      - run: |',
-                '          echo "${{ github.head_ref }}"',
-                '',
-            ].join('\n'));
-        });
-        assertEqual(headRefMultiRes.ok, false, 'Gate 3 must reject github.head_ref in multi-line run: |');
-        assert(headRefMultiRes.stdout.includes('Unsafe expression interpolation in run: block'));
-
-        // 7. Unpinned docker:// action rejected, sha256-pinned docker:// action accepted
-        const unpinnedDockerRes = await runCheckInSandbox(root => {
-            writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-docker.yml']), [
-                'name: Bad Docker',
-                'on: [pull_request]',
-                'permissions:',
-                '  contents: read',
-                'jobs:',
-                '  test:',
-                '    runs-on: ubuntu-latest',
-                '    steps:',
-                '      - uses: docker://alpine:3.20',
-                '',
-            ].join('\n'));
-        });
-        assertEqual(unpinnedDockerRes.ok, false, 'Gate 3 must reject unpinned docker:// uses:');
-        assert(unpinnedDockerRes.stdout.includes('Unpinned Docker action'));
-
-        const pinnedDockerRes = await runCheckInSandbox(root => {
-            writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'good-docker.yml']), [
-                'name: Good Docker',
-                'on: [pull_request]',
-                'permissions:',
-                '  contents: read',
-                'jobs:',
-                '  test:',
-                '    runs-on: ubuntu-latest',
-                '    steps:',
-                `      - uses: docker://alpine@sha256:${'a'.repeat(64)}`,
-                '',
-            ].join('\n'));
-        });
-        assertEqual(pinnedDockerRes.ok, true, `Gate 3 must accept sha256-pinned docker:// uses: ${pinnedDockerRes.stdout}`);
-
-        // 8. Tightened expression injection checks: github.base_ref, github.ref_name, bracket notation, and run: |2
-        for (const expr of [
+        const exprCases = [
             '${{ github.base_ref }}',
             '${{ github.ref_name }}',
             "${{ github.event['pull_request'].title }}",
             "${{ inputs['tag'] }}",
-        ]) {
-            const badExprRes = await runCheckInSandbox(root => {
+        ];
+
+        const [
+            eventRunRes,
+            inputsRunRes,
+            writeAllRes,
+            missingPersistRes,
+            writePushRes,
+            headRefSingleRes,
+            headRefMultiRes,
+            unpinnedDockerRes,
+            pinnedDockerRes,
+            ...badExprResults
+        ] = await runConcurrently([
+            // 1. github.event.* interpolation in single-line run:
+            () => runCheckInSandbox(root => {
+                writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-event.yml']), [
+                    'name: Bad Event',
+                    'on: [pull_request]',
+                    'permissions:',
+                    '  contents: read',
+                    'jobs:',
+                    '  test:',
+                    '    runs-on: ubuntu-latest',
+                    '    steps:',
+                    `      - uses: ${PINNED_CHECKOUT}`,
+                    '        with:',
+                    '          persist-credentials: false',
+                    '      - run: echo "${{ github.event.pull_request.title }}"',
+                    '',
+                ].join('\n'));
+            }),
+            // 2. inputs.* interpolation in multi-line run: | after a blank line
+            () => runCheckInSandbox(root => {
+                writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-inputs.yml']), [
+                    'name: Bad Inputs',
+                    'on: [workflow_dispatch]',
+                    'permissions:',
+                    '  contents: read',
+                    'jobs:',
+                    '  test:',
+                    '    runs-on: ubuntu-latest',
+                    '    steps:',
+                    `      - uses: ${PINNED_CHECKOUT}`,
+                    '        with:',
+                    '          persist-credentials: false',
+                    '      - run: |',
+                    '          echo "start"',
+                    '',
+                    '          echo "${{ inputs.tag }}"',
+                    '',
+                ].join('\n'));
+            }),
+            // 3. permissions: write-all
+            () => runCheckInSandbox(root => {
+                writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-perms.yml']), [
+                    'name: Bad Perms',
+                    'on: [push]',
+                    'permissions: write-all',
+                    'jobs:',
+                    '  test:',
+                    '    runs-on: ubuntu-latest',
+                    '    steps:',
+                    `      - uses: ${PINNED_CHECKOUT}`,
+                    '        with:',
+                    '          persist-credentials: false',
+                    '',
+                ].join('\n'));
+            }),
+            // 4. Missing persist-credentials: false in read-only workflow
+            () => runCheckInSandbox(root => {
+                writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-checkout.yml']), [
+                    'name: Bad Checkout',
+                    'on: [pull_request]',
+                    'permissions:',
+                    '  contents: read',
+                    'jobs:',
+                    '  test:',
+                    '    runs-on: ubuntu-latest',
+                    '    steps:',
+                    '      - name: Checkout',
+                    `        uses: ${PINNED_CHECKOUT}`,
+                    '      - name: Echo',
+                    '        run: echo ok',
+                    '',
+                ].join('\n'));
+            }),
+            // 5. Write workflow (contents: write) omitting persist-credentials: false is allowed (like updates-changelog.yml)
+            () => runCheckInSandbox(root => {
+                writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'push-ok.yml']), [
+                    'name: Push OK',
+                    'on: [push]',
+                    'permissions:',
+                    '  contents: write',
+                    'jobs:',
+                    '  push:',
+                    '    runs-on: ubuntu-latest',
+                    '    steps:',
+                    '      - name: Checkout',
+                    `        uses: ${PINNED_CHECKOUT}`,
+                    '        with:',
+                    '          ref: main',
+                    '      - name: Safe env usage',
+                    '        env:',
+                    '          PR_TITLE: ${{ github.event.pull_request.title }}',
+                    '        run: echo "$PR_TITLE"',
+                    '',
+                ].join('\n'));
+            }),
+            // 6. github.head_ref interpolation in single-line and multi-line run: blocks
+            () => runCheckInSandbox(root => {
+                writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-head-ref.yml']), [
+                    'name: Bad Head Ref',
+                    'on: [pull_request]',
+                    'permissions:',
+                    '  contents: read',
+                    'jobs:',
+                    '  test:',
+                    '    runs-on: ubuntu-latest',
+                    '    steps:',
+                    `      - uses: ${PINNED_CHECKOUT}`,
+                    '        with:',
+                    '          persist-credentials: false',
+                    '      - run: echo "${{ github.head_ref }}"',
+                    '',
+                ].join('\n'));
+            }),
+            () => runCheckInSandbox(root => {
+                writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-head-ref-multi.yml']), [
+                    'name: Bad Head Ref Multi',
+                    'on: [pull_request]',
+                    'permissions:',
+                    '  contents: read',
+                    'jobs:',
+                    '  test:',
+                    '    runs-on: ubuntu-latest',
+                    '    steps:',
+                    `      - uses: ${PINNED_CHECKOUT}`,
+                    '        with:',
+                    '          persist-credentials: false',
+                    '      - run: |',
+                    '          echo "${{ github.head_ref }}"',
+                    '',
+                ].join('\n'));
+            }),
+            // 7. Unpinned docker:// action rejected, sha256-pinned docker:// action accepted
+            () => runCheckInSandbox(root => {
+                writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-docker.yml']), [
+                    'name: Bad Docker',
+                    'on: [pull_request]',
+                    'permissions:',
+                    '  contents: read',
+                    'jobs:',
+                    '  test:',
+                    '    runs-on: ubuntu-latest',
+                    '    steps:',
+                    '      - uses: docker://alpine:3.20',
+                    '',
+                ].join('\n'));
+            }),
+            () => runCheckInSandbox(root => {
+                writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'good-docker.yml']), [
+                    'name: Good Docker',
+                    'on: [pull_request]',
+                    'permissions:',
+                    '  contents: read',
+                    'jobs:',
+                    '  test:',
+                    '    runs-on: ubuntu-latest',
+                    '    steps:',
+                    `      - uses: docker://alpine@sha256:${'a'.repeat(64)}`,
+                    '',
+                ].join('\n'));
+            }),
+            // 8. Tightened expression injection checks: github.base_ref, github.ref_name, bracket notation, and run: |2
+            ...exprCases.map(expr => () => runCheckInSandbox(root => {
                 writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-expr.yml']), [
                     'name: Bad Expr',
                     'on: [pull_request]',
@@ -587,7 +588,37 @@ describe('Static Security Gates (check.sh Gate 3 & Gate 4)', () => {
                     `          echo "${expr}"`,
                     '',
                 ].join('\n'));
-            });
+            })),
+        ]);
+
+        assertEqual(eventRunRes.ok, false, 'Gate 3 must reject github.event.* in single-line run:');
+        assert(eventRunRes.stdout.includes('Unsafe expression interpolation in run: block'));
+
+        assertEqual(inputsRunRes.ok, false, 'Gate 3 must reject inputs.* in multi-line run: |');
+        assert(inputsRunRes.stdout.includes('Unsafe expression interpolation in run: block'));
+
+        assertEqual(writeAllRes.ok, false, 'Gate 3 must reject permissions: write-all');
+        assert(writeAllRes.stdout.includes('permissions: write-all'));
+
+        assertEqual(missingPersistRes.ok, false, 'Gate 3 must reject missing persist-credentials: false in read-only workflow');
+        assert(missingPersistRes.stdout.includes('Missing persist-credentials: false'));
+
+        assertEqual(writePushRes.ok, true, `Gate 3 must allow contents: write checkout and env: passing: ${writePushRes.stdout}`);
+
+        assertEqual(headRefSingleRes.ok, false, 'Gate 3 must reject github.head_ref in single-line run:');
+        assert(headRefSingleRes.stdout.includes('Unsafe expression interpolation in run: block'));
+
+        assertEqual(headRefMultiRes.ok, false, 'Gate 3 must reject github.head_ref in multi-line run: |');
+        assert(headRefMultiRes.stdout.includes('Unsafe expression interpolation in run: block'));
+
+        assertEqual(unpinnedDockerRes.ok, false, 'Gate 3 must reject unpinned docker:// uses:');
+        assert(unpinnedDockerRes.stdout.includes('Unpinned Docker action'));
+
+        assertEqual(pinnedDockerRes.ok, true, `Gate 3 must accept sha256-pinned docker:// uses: ${pinnedDockerRes.stdout}`);
+
+        for (let i = 0; i < exprCases.length; i++) {
+            const expr = exprCases[i];
+            const badExprRes = badExprResults[i];
             assertEqual(badExprRes.ok, false, `Gate 3 must reject ${expr} in run: |2 block`);
             assert(badExprRes.stdout.includes('Unsafe expression interpolation in run: block'));
         }
@@ -719,10 +750,21 @@ describe('Static Security Gates (check.sh Gate 3 & Gate 4)', () => {
             "export const m = GLib.spawn_command_line_async('echo hi');\n",
         ];
 
-        for (const snippet of badSnippets) {
-            const res = await runCheckInSandbox(root => {
+        const results = await runConcurrently([
+            ...badSnippets.map(snippet => () => runCheckInSandbox(root => {
                 writeFile(GLib.build_filenamev([root, 'shared', 'sample.js']), snippet);
-            });
+            })),
+            () => runCheckInSandbox(root => {
+                writeFile(
+                    GLib.build_filenamev([root, 'shared', 'benign.js']),
+                    "// Comment mentioning /bin/sh -c is ignored\nexport const msg = 'refresh -c safe';\n"
+                );
+            }),
+        ]);
+
+        for (let i = 0; i < badSnippets.length; i++) {
+            const snippet = badSnippets[i];
+            const res = results[i];
             assertEqual(res.ok, false, `Gate 4 must reject: ${snippet.trim()}`);
             assert(
                 res.stdout.includes('Shell subprocess invocation'),
@@ -730,12 +772,7 @@ describe('Static Security Gates (check.sh Gate 3 & Gate 4)', () => {
             );
         }
 
-        const benignRes = await runCheckInSandbox(root => {
-            writeFile(
-                GLib.build_filenamev([root, 'shared', 'benign.js']),
-                "// Comment mentioning /bin/sh -c is ignored\nexport const msg = 'refresh -c safe';\n"
-            );
-        });
+        const benignRes = results[badSnippets.length];
         assertEqual(benignRes.ok, true, `Gate 4 must not false-positive on comments or benign strings: ${benignRes.stdout}`);
     });
 
