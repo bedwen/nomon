@@ -6,8 +6,9 @@
  * or network dependencies.
  */
 
+import {normalizeTranslator} from './salahTranslator.js';
+
 const N_ = s => s;
-const identity = s => s;
 
 export const CUSTOM_CITY_ID = 'custom';
 export const CUSTOM_CITY_LABEL = N_('Custom Coordinates');
@@ -184,8 +185,8 @@ const CITY_PRESET_BY_ID = new Map(SALAH_CITY_PRESETS.map(city => [city.id, city]
  * @param {(text: string) => string} [t]
  * @returns {string}
  */
-export function formatCityPresetLabel(city, t = identity) {
-    const translate = typeof t === 'function' ? t : identity;
+export function formatCityPresetLabel(city, t) {
+    const {t: translate} = normalizeTranslator(t);
     if (!city || !city.name)
         return translate(CUSTOM_CITY_LABEL);
     return city.country ? `${city.name}, ${city.country}` : city.name;
@@ -195,20 +196,20 @@ export function formatCityPresetLabel(city, t = identity) {
  * Builds the ordered option list for the city selector ComboRow, starting with
  * the "Custom Coordinates" entry followed by all built-in global city presets.
  *
- * @param {(text: string) => string} [t]
+ * @param {((text: string) => string) | {t?: Function, tn?: Function, tp?: Function}} [t]
  * @returns {Array<{id: string, label: string, city: object | null}>}
  */
-export function buildCitySelectorOptions(t = identity) {
-    const translate = typeof t === 'function' ? t : identity;
+export function buildCitySelectorOptions(t) {
+    const translator = normalizeTranslator(t);
     return [
         {
             id: CUSTOM_CITY_ID,
-            label: translate(CUSTOM_CITY_LABEL),
+            label: translator.t(CUSTOM_CITY_LABEL),
             city: null,
         },
         ...SALAH_CITY_PRESETS.map(city => ({
             id: city.id,
-            label: formatCityPresetLabel(city, translate),
+            label: formatCityPresetLabel(city, translator),
             city,
         })),
     ];

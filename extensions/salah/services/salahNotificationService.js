@@ -12,6 +12,8 @@ const Main = await import('resource:///org/gnome/shell/ui/main.js').catch(() => 
 const MessageTray = await import('resource:///org/gnome/shell/ui/messageTray.js').catch(() => null);
 const {evaluateSalahReminders} = await import('../lib/shared/salah/salahReminderLogic.js')
     .catch(() => import('../../../shared/salah/salahReminderLogic.js'));
+const {normalizeTranslator} = await import('../lib/shared/salah/salahTranslator.js')
+    .catch(() => import('../../../shared/salah/salahTranslator.js'));
 
 const N_ = s => s;
 
@@ -19,12 +21,15 @@ export const SILENT_MODE_ICON = 'audio-volume-muted-symbolic';
 export const UNMUTE_ACTION_LABEL = N_('Unmute Now');
 
 export class SalahNotificationService {
-    constructor(settings, {silentModeService = null, mainModule = Main, messageTrayModule = MessageTray, t = s => s} = {}) {
+    constructor(settings, {silentModeService = null, mainModule = Main, messageTrayModule = MessageTray, t, tn, tp} = {}) {
         this._settings = settings;
         this._silentModeService = silentModeService;
         this._main = mainModule;
         this._messageTray = messageTrayModule;
-        this._t = typeof t === 'function' ? t : (s => s);
+        this._translator = (t && typeof t === 'object')
+            ? normalizeTranslator(t)
+            : normalizeTranslator({t, tn, tp});
+        this._t = this._translator.t;
         this._notificationSource = null;
         this._firedKeys = new Set();
         this._currentDateKey = '';
@@ -59,7 +64,7 @@ export class SalahNotificationService {
             reminderMinutes: reminderMinutes ?? this._settings.get_int('reminder-minutes'),
             notifyAtTime: notifyAtTime ?? this._settings.get_boolean('notify-at-time'),
             firedKeys: this._firedKeys,
-            t: this._t,
+            t: this._translator,
         });
 
         const shouldUseSilentMode = silentModeEnabled ?? this._readSilentModeEnabled();

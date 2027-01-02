@@ -7,6 +7,8 @@
  * Zero GI, UI, or service imports.
  */
 
+import {normalizeTranslator} from './salahTranslator.js';
+
 export const CLOCK_FORMAT_24H = '24h';
 export const CLOCK_FORMAT_12H = '12h';
 export const UNCONFIGURED_TIME_LABEL = '--:--';
@@ -23,7 +25,6 @@ export function normalizeClockFormat(value) {
 }
 
 const N_ = s => s;
-const identity = s => s;
 
 /**
  * Formats an hour (0-23) and minute (0-59) pair according to the clock format.
@@ -31,17 +32,17 @@ const identity = s => s;
  * @param {number} hours24
  * @param {number} minutes
  * @param {string} [clockFormat='24h']
- * @param {(text: string) => string} [t]
+ * @param {((text: string) => string) | {t?: Function, tn?: Function, tp?: Function}} [t]
  * @returns {string}
  */
-export function formatPrayerTimeParts(hours24, minutes, clockFormat = CLOCK_FORMAT_24H, t = identity) {
+export function formatPrayerTimeParts(hours24, minutes, clockFormat = CLOCK_FORMAT_24H, t) {
     if (
         typeof hours24 !== 'number' || !Number.isFinite(hours24) ||
         typeof minutes !== 'number' || !Number.isFinite(minutes)
     )
         return UNCONFIGURED_TIME_LABEL;
 
-    const translate = typeof t === 'function' ? t : identity;
+    const {t: translate} = normalizeTranslator(t);
     const h = ((Math.trunc(hours24) % 24) + 24) % 24;
     const m = ((Math.trunc(minutes) % 60) + 60) % 60;
     const mm = String(m).padStart(2, '0');
@@ -49,7 +50,10 @@ export function formatPrayerTimeParts(hours24, minutes, clockFormat = CLOCK_FORM
     if (normalizeClockFormat(clockFormat) === CLOCK_FORMAT_12H) {
         const period = h >= 12 ? translate(N_('PM')) : translate(N_('AM'));
         const h12 = h % 12 || 12;
-        return `${h12}:${mm} ${period}`;
+        // Translators: 12-hour clock time format. Keep {time} and {period} placeholders.
+        return translate(N_('{time} {period}'))
+            .replace('{time}', `${h12}:${mm}`)
+            .replace('{period}', period);
     }
 
     return `${String(h).padStart(2, '0')}:${mm}`;
@@ -61,12 +65,12 @@ export function formatPrayerTimeParts(hours24, minutes, clockFormat = CLOCK_FORM
  * otherwise uses the host's local timezone via `Date`.
  *
  * @param {number} epochMs
- * @param {{clockFormat?: string, utcOffsetMinutes?: number | null, t?: (text: string) => string}} [options]
+ * @param {{clockFormat?: string, utcOffsetMinutes?: number | null, t?: ((text: string) => string) | {t?: Function, tn?: Function, tp?: Function}}} [options]
  * @returns {string}
  */
 export function formatPrayerTime(
     epochMs,
-    {clockFormat = CLOCK_FORMAT_24H, utcOffsetMinutes = null, t = identity} = {}
+    {clockFormat = CLOCK_FORMAT_24H, utcOffsetMinutes = null, t} = {}
 ) {
     if (typeof epochMs !== 'number' || !Number.isFinite(epochMs))
         return UNCONFIGURED_TIME_LABEL;
@@ -90,17 +94,17 @@ export function formatPrayerTime(
  *
  * @param {number} epochMs
  * @param {string} [clockFormat='24h']
- * @param {number | null | ((text: string) => string)} [utcOffsetMinutes=null]
- * @param {(text: string) => string} [t]
+ * @param {number | null | ((text: string) => string) | {t?: Function, tn?: Function, tp?: Function}} [utcOffsetMinutes=null]
+ * @param {((text: string) => string) | {t?: Function, tn?: Function, tp?: Function}} [t]
  * @returns {string}
  */
 export function formatLocalPrayerTime(
     epochMs,
     clockFormat = CLOCK_FORMAT_24H,
     utcOffsetMinutes = null,
-    t = identity
+    t
 ) {
-    if (typeof utcOffsetMinutes === 'function')
+    if (typeof utcOffsetMinutes === 'function' || (utcOffsetMinutes && typeof utcOffsetMinutes === 'object'))
         return formatPrayerTime(epochMs, {clockFormat, utcOffsetMinutes: null, t: utcOffsetMinutes});
     return formatPrayerTime(epochMs, {clockFormat, utcOffsetMinutes, t});
 }

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: nomon-salah\n"
 "Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
-"POT-Creation-Date: 2027-01-01 13:52+0000\n"
+"POT-Creation-Date: 2027-01-02 15:52+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -16,6 +16,7 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
 
 #: extensions/salah/prefs.js:20
 msgid "Nomon Salah Settings"
@@ -27,295 +28,424 @@ msgid ""
 "prayer preview, reminders, and offsets in Nomon Manager."
 msgstr ""
 
-#: extensions/salah/services/salahNotificationService.js:19
+#: extensions/salah/services/salahNotificationService.js:21
 msgid "Unmute Now"
 msgstr ""
 
-#: extensions/salah/services/salahNotificationService.js:102
+#: extensions/salah/services/salahNotificationService.js:107
 msgid "Nomon Salah"
 msgstr ""
 
-#: extensions/salah/services/salahNotificationService.js:120
+#: extensions/salah/services/salahNotificationService.js:125
 msgid "{body} · Silent Mode active"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:14
-msgid "Muharram"
+#: extensions/salah/services/salahStateService.js:47
+msgid "Configure location in Nomon Salah"
 msgstr ""
 
 #: shared/salah/hijriCalendar.js:15
-msgid "Safar"
+msgid "Muharram"
 msgstr ""
 
 #: shared/salah/hijriCalendar.js:16
-msgid "Rabi al-Awwal"
+msgid "Safar"
 msgstr ""
 
 #: shared/salah/hijriCalendar.js:17
-msgid "Rabi al-Thani"
+msgid "Rabi al-Awwal"
 msgstr ""
 
 #: shared/salah/hijriCalendar.js:18
-msgid "Jumada al-Ula"
+msgid "Rabi al-Thani"
 msgstr ""
 
 #: shared/salah/hijriCalendar.js:19
-msgid "Jumada al-Thani"
+msgid "Jumada al-Ula"
 msgstr ""
 
 #: shared/salah/hijriCalendar.js:20
-msgid "Rajab"
+msgid "Jumada al-Thani"
 msgstr ""
 
 #: shared/salah/hijriCalendar.js:21
-msgid "Shaban"
+msgid "Rajab"
 msgstr ""
 
 #: shared/salah/hijriCalendar.js:22
-msgid "Ramadan"
+msgid "Shaban"
 msgstr ""
 
 #: shared/salah/hijriCalendar.js:23
-msgid "Shawwal"
+msgid "Ramadan"
 msgstr ""
 
 #: shared/salah/hijriCalendar.js:24
-msgid "Dhu al-Qadah"
+msgid "Shawwal"
 msgstr ""
 
 #: shared/salah/hijriCalendar.js:25
+msgid "Dhu al-Qadah"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:26
 msgid "Dhu al-Hijjah"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:29
+#: shared/salah/hijriCalendar.js:30
 msgid "Sun"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:29
+#: shared/salah/hijriCalendar.js:30
 msgid "Mon"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:29
+#: shared/salah/hijriCalendar.js:30
 msgid "Tue"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:29
+#: shared/salah/hijriCalendar.js:30
 msgid "Wed"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:29
+#: shared/salah/hijriCalendar.js:30
 msgid "Thu"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:29
+#: shared/salah/hijriCalendar.js:30
 msgid "Fri"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:29
+#: shared/salah/hijriCalendar.js:30
 msgid "Sat"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:33
+#: shared/salah/hijriCalendar.js:34
 msgid "Jan"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:33
+#: shared/salah/hijriCalendar.js:34
 msgid "Feb"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:33
+#: shared/salah/hijriCalendar.js:34
 msgid "Mar"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:33
+#: shared/salah/hijriCalendar.js:34
 msgid "Apr"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:33 shared/salah/timetableExportLogic.js:40
+#: shared/salah/hijriCalendar.js:34 shared/salah/hijriCalendar.js:86
+msgctxt "month-short"
 msgid "May"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:33
+#: shared/salah/hijriCalendar.js:34
 msgid "Jun"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:34
+#: shared/salah/hijriCalendar.js:35
 msgid "Jul"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:34
+#: shared/salah/hijriCalendar.js:35
 msgid "Aug"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:34
+#: shared/salah/hijriCalendar.js:35
 msgid "Sep"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:34
+#: shared/salah/hijriCalendar.js:35
 msgid "Oct"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:34
+#: shared/salah/hijriCalendar.js:35
 msgid "Nov"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:34
+#: shared/salah/hijriCalendar.js:35
 msgid "Dec"
 msgstr ""
 
-#: shared/salah/hijriCalendar.js:57
+#: shared/salah/hijriCalendar.js:58
 msgid "AH"
 msgstr ""
 
-#: shared/salah/salahCityPresets.js:13
+#. Translators: Hijri date format. Keep {day}, {month}, {year}, and {era} placeholders.
+#: shared/salah/hijriCalendar.js:60
+msgid "{day} {month} {year} {era}"
+msgstr ""
+
+#. Translators: Concise Gregorian date format. Keep {weekday}, {day}, {month}, and {year} placeholders.
+#: shared/salah/hijriCalendar.js:89
+msgid "{weekday}, {day} {month} {year}"
+msgstr ""
+
+#: shared/salah/salahCityPresets.js:14
 msgid "Custom Coordinates"
 msgstr ""
 
-#: shared/salah/salahCoordinatesLogic.js:75
+#: shared/salah/salahCoordinatesLogic.js:76
 msgid ""
 "Select a city or apply valid non-zero coordinates below to enable prayer "
 "time calculation."
 msgstr ""
 
-#: shared/salah/salahCoordinatesLogic.js:83
+#: shared/salah/salahCoordinatesLogic.js:84
 msgid "Calculate offline prayer times and reminders for your saved location."
 msgstr ""
 
-#: shared/salah/salahCoordinatesLogic.js:100
-#: shared/salah/salahCoordinatesLogic.js:109
+#: shared/salah/salahCoordinatesLogic.js:101
+#: shared/salah/salahCoordinatesLogic.js:110
 msgid "{label} is required."
 msgstr ""
 
-#: shared/salah/salahCoordinatesLogic.js:117
+#: shared/salah/salahCoordinatesLogic.js:118
 msgid "{label} must be a valid decimal number."
 msgstr ""
 
-#: shared/salah/salahCoordinatesLogic.js:126
+#: shared/salah/salahCoordinatesLogic.js:127
 msgid "{label} must be a finite number."
 msgstr ""
 
-#: shared/salah/salahCoordinatesLogic.js:134
+#: shared/salah/salahCoordinatesLogic.js:135
 msgid "{label} must be between {min} and {max}."
 msgstr ""
 
-#: shared/salah/salahCoordinatesLogic.js:157
+#: shared/salah/salahCoordinatesLogic.js:159
 #: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:12
 msgid "Latitude"
 msgstr ""
 
-#: shared/salah/salahCoordinatesLogic.js:163
+#: shared/salah/salahCoordinatesLogic.js:165
 #: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:18
 msgid "Longitude"
 msgstr ""
 
-#: shared/salah/salahFormatLogic.js:50
+#: shared/salah/salahFormatLogic.js:51
 msgid "PM"
 msgstr ""
 
-#: shared/salah/salahFormatLogic.js:50
+#: shared/salah/salahFormatLogic.js:51
 msgid "AM"
 msgstr ""
 
+#. Translators: 12-hour clock time format. Keep {time} and {period} placeholders.
+#: shared/salah/salahFormatLogic.js:54
+msgid "{time} {period}"
+msgstr ""
+
+#: shared/salah/salahMethods.js:43
+msgid "Muslim World League"
+msgstr ""
+
+#: shared/salah/salahMethods.js:53
+msgid "Islamic Society of North America"
+msgstr ""
+
+#: shared/salah/salahMethods.js:63
+msgid "Egyptian General Authority of Survey"
+msgstr ""
+
+#: shared/salah/salahMethods.js:73
+msgid "Umm al-Qura University"
+msgstr ""
+
+#: shared/salah/salahMethods.js:83
+msgid "University of Islamic Sciences, Karachi"
+msgstr ""
+
+#: shared/salah/salahMethods.js:93
+msgid "Institute of Geophysics, University of Tehran"
+msgstr ""
+
+#: shared/salah/salahMethods.js:103
+msgid "Presidency of Religious Affairs (Diyanet)"
+msgstr ""
+
+#: shared/salah/salahMethods.js:113
+msgid "Majlis Ugama Islam Singapura (MUIS)"
+msgstr ""
+
+#: shared/salah/salahMethods.js:123
+msgid "Department of Islamic Development Malaysia (JAKIM)"
+msgstr ""
+
+#: shared/salah/salahMethods.js:133
+msgid "Dubai / UAE"
+msgstr ""
+
+#: shared/salah/salahMethods.js:143
+msgid "Gulf Region"
+msgstr ""
+
+#: shared/salah/salahMethods.js:153
+msgid "Qatar"
+msgstr ""
+
+#: shared/salah/salahMethods.js:163
+msgid "Kuwait"
+msgstr ""
+
+#: shared/salah/salahMethods.js:173
+msgid "Union of Islamic Organizations of France (12 deg)"
+msgstr ""
+
 #: shared/salah/salahReminderLogic.js:22
-#: shared/salah/timetableExportLogic.js:24
+#: shared/salah/timetableExportLogic.js:25
 msgid "Fajr"
 msgstr ""
 
 #: shared/salah/salahReminderLogic.js:23
-#: shared/salah/timetableExportLogic.js:25
+#: shared/salah/timetableExportLogic.js:26
 msgid "Sunrise"
 msgstr ""
 
 #: shared/salah/salahReminderLogic.js:24
-#: shared/salah/timetableExportLogic.js:26
+#: shared/salah/timetableExportLogic.js:27
 msgid "Dhuhr"
 msgstr ""
 
 #: shared/salah/salahReminderLogic.js:25
-#: shared/salah/timetableExportLogic.js:27
+#: shared/salah/timetableExportLogic.js:28
 msgid "Asr"
 msgstr ""
 
 #: shared/salah/salahReminderLogic.js:26
-#: shared/salah/timetableExportLogic.js:28
+#: shared/salah/timetableExportLogic.js:29
 msgid "Maghrib"
 msgstr ""
 
 #: shared/salah/salahReminderLogic.js:27
-#: shared/salah/timetableExportLogic.js:29
+#: shared/salah/timetableExportLogic.js:30
 msgid "Isha"
 msgstr ""
 
-#: shared/salah/salahReminderLogic.js:90
-msgid "{prayer} in {minutes} min"
-msgstr ""
+#: shared/salah/salahReminderLogic.js:92
+msgid "{prayer} in {minutes} minute"
+msgid_plural "{prayer} in {minutes} min"
+msgstr[0] ""
+msgstr[1] ""
 
-#: shared/salah/salahReminderLogic.js:93
+#: shared/salah/salahReminderLogic.js:104
 msgid "{prayer} prayer begins at {time}."
 msgstr ""
 
-#: shared/salah/salahReminderLogic.js:111
+#: shared/salah/salahReminderLogic.js:122
 msgid "{prayer} Prayer Time"
 msgstr ""
 
-#: shared/salah/salahReminderLogic.js:113
+#: shared/salah/salahReminderLogic.js:124
 msgid "It is now time for {prayer} ({time})."
 msgstr ""
 
-#: shared/salah/timetableExportLogic.js:22
+#: shared/salah/timetableExportLogic.js:23
 msgid "Date"
 msgstr ""
 
-#: shared/salah/timetableExportLogic.js:23
+#: shared/salah/timetableExportLogic.js:24
 msgid "Hijri"
 msgstr ""
 
-#: shared/salah/timetableExportLogic.js:36
+#: shared/salah/timetableExportLogic.js:37
 msgid "January"
 msgstr ""
 
-#: shared/salah/timetableExportLogic.js:37
+#: shared/salah/timetableExportLogic.js:38
 msgid "February"
 msgstr ""
 
-#: shared/salah/timetableExportLogic.js:38
+#: shared/salah/timetableExportLogic.js:39
 msgid "March"
 msgstr ""
 
-#: shared/salah/timetableExportLogic.js:39
+#: shared/salah/timetableExportLogic.js:40
 msgid "April"
 msgstr ""
 
 #: shared/salah/timetableExportLogic.js:41
-msgid "June"
+#: shared/salah/timetableExportLogic.js:98
+msgctxt "month-long"
+msgid "May"
 msgstr ""
 
 #: shared/salah/timetableExportLogic.js:42
-msgid "July"
+msgid "June"
 msgstr ""
 
 #: shared/salah/timetableExportLogic.js:43
-msgid "August"
+msgid "July"
 msgstr ""
 
 #: shared/salah/timetableExportLogic.js:44
-msgid "September"
+msgid "August"
 msgstr ""
 
 #: shared/salah/timetableExportLogic.js:45
-msgid "October"
+msgid "September"
 msgstr ""
 
 #: shared/salah/timetableExportLogic.js:46
-msgid "November"
+msgid "October"
 msgstr ""
 
 #: shared/salah/timetableExportLogic.js:47
+msgid "November"
+msgstr ""
+
+#: shared/salah/timetableExportLogic.js:48
 msgid "December"
 msgstr ""
 
-#: shared/salah/timetableExportLogic.js:409
+#. Translators: Month and year heading format. Keep {month} and {year} placeholders.
+#: shared/salah/timetableExportLogic.js:101
+msgid "{month} {year}"
+msgstr ""
+
+#: shared/salah/timetableExportLogic.js:416
 msgid "Nomon Salah Prayer Times"
+msgstr ""
+
+#: shared/prefsBridge.js:257
+msgid ""
+"Nomon Manager could not be found. Launch it with \"make ui\" from the Nomon "
+"repository or install nomon-manager in ~/.local/bin."
+msgstr ""
+
+#: shared/prefsBridge.js:269
+msgid "Could not launch Nomon Manager: {error}"
+msgstr ""
+
+#: shared/prefsBridge.js:433
+msgid "Open in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:439
+msgid "Open {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:480
+msgid "Opening Nomon Manager…"
+msgstr ""
+
+#: shared/prefsBridge.js:488
+msgid "Opened in Nomon Manager."
+msgstr ""
+
+#: shared/prefsBridge.js:490
+msgid "Opened {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:495 shared/prefsBridge.js:507
+msgid ""
+"Nomon Manager is unavailable. Run \"make ui\" from the Nomon repository to "
+"edit these settings."
+msgstr ""
+
+#: shared/prefsBridge.js:498
+msgid "Nomon Manager not found"
 msgstr ""
 
 #: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:6

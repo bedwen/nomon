@@ -5,10 +5,10 @@
  * Zero I/O, zero GNOME Shell imports.
  */
 
+import {normalizeTranslator} from './salahTranslator.js';
 import {MS_PER_MINUTE} from './solarAstronomy.js';
 
 const N_ = s => s;
-const identity = s => s;
 
 export const FIVE_SALAH = Object.freeze([
     'fajr',
@@ -35,8 +35,8 @@ export const SALAH_LABELS = Object.freeze({
  * @param {(text: string) => string} [t]
  * @returns {string}
  */
-export function getSalahLabel(prayer, t = identity) {
-    const translate = typeof t === 'function' ? t : identity;
+export function getSalahLabel(prayer, t) {
+    const {t: translate} = normalizeTranslator(t);
     const raw = SALAH_LABELS[prayer];
     return raw ? translate(raw) : prayer;
 }
@@ -57,12 +57,17 @@ export function evaluateSalahReminders({
     reminderMinutes = 15,
     notifyAtTime = true,
     firedKeys = new Set(),
-    t = identity,
+    t,
+    tn,
+    tp,
 }) {
     if (!prayerTimes || typeof nowMs !== 'number' || !Number.isFinite(nowMs))
         return [];
 
-    const translate = typeof t === 'function' ? t : identity;
+    const translator = (t && typeof t === 'object')
+        ? normalizeTranslator(t)
+        : normalizeTranslator({t, tn, tp});
+    const {t: translate, tn: tnFn} = translator;
     const triggered = [];
     const safeLeadMinutes = Math.max(0, Math.trunc(reminderMinutes));
     const leadWindowMs = safeLeadMinutes * MS_PER_MINUTE;
@@ -73,7 +78,7 @@ export function evaluateSalahReminders({
             continue;
 
         const remainingMs = targetMs - nowMs;
-        const label = getSalahLabel(prayer, translate);
+        const label = getSalahLabel(prayer, translator);
 
         if (reminderEnabled && safeLeadMinutes > 0
             && remainingMs > AT_TIME_EARLY_WINDOW_MS
@@ -82,12 +87,18 @@ export function evaluateSalahReminders({
             if (!firedKeys.has(key)) {
                 const minsLeft = Math.max(1, Math.ceil(remainingMs / MS_PER_MINUTE));
                 const formattedTime = formatTime(targetMs);
+                // Translators: Pre-prayer reminder title. Keep {prayer} and {minutes} placeholders.
+                const titleTemplate = (tn => tn(
+                    '{prayer} in {minutes} minute',
+                    '{prayer} in {minutes} min',
+                    minsLeft
+                ))(tnFn);
                 triggered.push({
                     key,
                     kind: 'pre',
                     prayer,
                     remainingMinutes: minsLeft,
-                    title: translate(N_('{prayer} in {minutes} min'))
+                    title: titleTemplate
                         .replace('{prayer}', label)
                         .replace('{minutes}', String(minsLeft)),
                     body: translate(N_('{prayer} prayer begins at {time}.'))

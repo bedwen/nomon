@@ -116,6 +116,35 @@ extract_one() {
         done < <(find "$SHARED_DIR/$slug" -type f -name '*.js' -print0 2>/dev/null | sort -z)
     fi
 
+    # Automatically include top-level shared/*.js modules referenced by this extension (e.g. shared/prefsBridge.js)
+    local -A seen_js=()
+    for rel in "${js_files[@]}"; do
+        seen_js["$rel"]=1
+    done
+
+    local ref norm_ref
+    while IFS= read -r ref; do
+        [[ -n "$ref" ]] || continue
+        norm_ref="$(realpath -m --relative-to="$SHARED_DIR" "$SHARED_DIR/$ref" 2>/dev/null || true)"
+        if [[ -z "$norm_ref" || "$norm_ref" == ../* || "$norm_ref" == ".." || "$norm_ref" == /* || "$norm_ref" == */* ]]; then
+            continue
+        fi
+        if [[ -f "$SHARED_DIR/$norm_ref" ]]; then
+            rel="shared/$norm_ref"
+            if [[ -z "${seen_js[$rel]+x}" ]]; then
+                seen_js["$rel"]=1
+                js_files+=("$rel")
+            fi
+        fi
+    done < <(
+        {
+            find "$ext_dir" -type f -name '*.js' -print0 2>/dev/null \
+                | xargs -0 -r grep -hEo "from[[:space:]]+['\"][^'\"]*lib/shared/[A-Za-z0-9._-]+\.js['\"]|import[[:space:]]*\([[:space:]]*['\"][^'\"]*lib/shared/[A-Za-z0-9._-]+\.js['\"]|from[[:space:]]+['\"](\.\./)+shared/[A-Za-z0-9._-]+\.js['\"]" 2>/dev/null \
+                | sed -nE "s|.*lib/shared/([A-Za-z0-9._-]+\.js).*|\1|p; t; s|.*(\.\./)+shared/([A-Za-z0-9._-]+\.js).*|\2|p" \
+                | sort -u
+        } || true
+    )
+
     local -a schema_files=()
     if [[ -d "$ext_dir/schemas" ]]; then
         while IFS= read -r -d '' f; do
@@ -152,8 +181,10 @@ extract_one() {
                 --keyword=N_ \
                 --keyword=gettext \
                 --keyword=ngettext:1,2 \
+                --keyword=tn:1,2 \
                 --keyword=C_:1c,2 \
                 --keyword=pgettext:1c,2 \
+                --keyword=tp:1c,2 \
                 --add-comments=Translators \
                 --package-name="$domain" \
                 --msgid-bugs-address="https://github.com/bedwen/nomon/issues" \
