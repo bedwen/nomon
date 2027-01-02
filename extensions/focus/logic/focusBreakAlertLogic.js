@@ -145,10 +145,16 @@ export function isSnoozeExpired(alertState, nowMs) {
  * Resolves whether a break alert UI should currently be visible and which view
  * mode should render it, applying fullscreen and lockscreen suppression rules.
  *
+ * When the primary monitor is fullscreen, all break alert UIs are suppressed.
+ * When only a secondary monitor is fullscreen, `overlay` mode is downgraded to
+ * the non-focus-stealing `banner` mode on the primary monitor.
+ *
  * @param {object} params
  * @param {object|null} [params.alertState=null]
  * @param {string} [params.breakAlertMode='banner']
  * @param {boolean} [params.inFullscreen=false]
+ * @param {boolean} [params.primaryFullscreen]
+ * @param {boolean} [params.anyMonitorFullscreen]
  * @param {boolean} [params.locked=false]
  * @returns {{visible: boolean, mode: 'overlay'|'banner'|'none', suppressedReason: string|null}}
  */
@@ -156,6 +162,8 @@ export function resolveBreakAlertPresentation({
     alertState = null,
     breakAlertMode = BREAK_ALERT_MODES.BANNER,
     inFullscreen = false,
+    primaryFullscreen = undefined,
+    anyMonitorFullscreen = undefined,
     locked = false,
 } = {}) {
     const mode = normalizeBreakAlertMode(breakAlertMode);
@@ -184,7 +192,14 @@ export function resolveBreakAlertPresentation({
         };
     }
 
-    if (Boolean(inFullscreen)) {
+    const isPrimaryFullscreen = primaryFullscreen !== undefined
+        ? Boolean(primaryFullscreen)
+        : Boolean(inFullscreen);
+    const isAnyMonitorFullscreen = anyMonitorFullscreen !== undefined
+        ? Boolean(anyMonitorFullscreen) || isPrimaryFullscreen
+        : isPrimaryFullscreen;
+
+    if (isPrimaryFullscreen) {
         return {
             visible: false,
             mode,
@@ -192,9 +207,13 @@ export function resolveBreakAlertPresentation({
         };
     }
 
+    const effectiveMode = isAnyMonitorFullscreen && mode === BREAK_ALERT_MODES.OVERLAY
+        ? BREAK_ALERT_MODES.BANNER
+        : mode;
+
     return {
         visible: true,
-        mode,
+        mode: effectiveMode,
         suppressedReason: null,
     };
 }

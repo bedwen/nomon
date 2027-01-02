@@ -36,7 +36,8 @@ export class FocusBreakAlertService {
 
         this._alertState = createBreakAlertState();
         this._timerState = null;
-        this._inFullscreen = false;
+        this._primaryFullscreen = false;
+        this._anyMonitorFullscreen = false;
         this._locked = false;
         this._snoozeSourceId = 0;
         this._disposed = false;
@@ -92,7 +93,8 @@ export class FocusBreakAlertService {
         const presentation = resolveBreakAlertPresentation({
             alertState: this._alertState,
             breakAlertMode: this._getBreakAlertMode(),
-            inFullscreen: this._inFullscreen,
+            primaryFullscreen: this._primaryFullscreen,
+            anyMonitorFullscreen: this._anyMonitorFullscreen,
             locked: this._locked,
         });
 
@@ -148,15 +150,29 @@ export class FocusBreakAlertService {
             this._emitPresentation();
     }
 
-    updateFullscreen(inFullscreen) {
+    updateFullscreen(fullscreenState) {
         if (this._disposed)
             return;
 
-        const next = Boolean(inFullscreen);
-        if (this._inFullscreen === next)
-            return;
+        let nextPrimary = false;
+        let nextAny = false;
+        if (fullscreenState && typeof fullscreenState === 'object') {
+            nextPrimary = Boolean(fullscreenState.primaryFullscreen);
+            nextAny = Boolean(fullscreenState.anyMonitorFullscreen) || nextPrimary;
+        } else {
+            nextPrimary = Boolean(fullscreenState);
+            nextAny = nextPrimary;
+        }
 
-        this._inFullscreen = next;
+        if (
+            this._primaryFullscreen === nextPrimary &&
+            this._anyMonitorFullscreen === nextAny
+        ) {
+            return;
+        }
+
+        this._primaryFullscreen = nextPrimary;
+        this._anyMonitorFullscreen = nextAny;
         this._emitPresentation();
     }
 
