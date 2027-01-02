@@ -9,6 +9,7 @@ ROOT_DIR="$(nomon_repo_root "${BASH_SOURCE[0]}")"
 EXTENSIONS_DIR="$ROOT_DIR/extensions"
 GIT_REPO_DIR="${NOMON_GIT_DIR:-$ROOT_DIR}"
 INSTALL_BASE="$(nomon_install_base)"
+LOCALE_INSTALL_BASE="${NOMON_LOCALE_DIR:-}"
 
 SKIP_PULL=0
 
@@ -26,6 +27,7 @@ Options:
 
 Environment overrides (for isolated testing):
   NOMON_INSTALL_DIR   Override GNOME Shell extensions install directory
+  NOMON_LOCALE_DIR    Override user locale directory for tool translations
   NOMON_GIT_DIR       Override git repository directory for pull/status checks
   DIST_DIR            Override build output directory
 EOF
@@ -97,7 +99,8 @@ if [[ "${#INSTALLED_SLUGS[@]}" -eq 0 ]]; then
 fi
 
 nomon_log_info "Updating ${#INSTALLED_SLUGS[@]} installed Nomon extension(s): ${INSTALLED_SLUGS[*]}"
-NOMON_INSTALL_DIR="$INSTALL_BASE" "$ROOT_DIR/scripts/build.sh" --install -- "${INSTALLED_SLUGS[@]}"
+NOMON_INSTALL_DIR="$INSTALL_BASE" NOMON_LOCALE_DIR="$LOCALE_INSTALL_BASE" \
+    "$ROOT_DIR/scripts/build.sh" --install --with-tool-locales -- "${INSTALLED_SLUGS[@]}"
 
 echo ""
 echo "Updated ${#INSTALLED_SLUGS[@]} Nomon extension(s): ${INSTALLED_SLUGS[*]}."

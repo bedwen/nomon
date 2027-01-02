@@ -15,8 +15,17 @@ else
         [[ "$b" != "/" ]] && b="${b%/}"
         printf '%s\n' "$b"
     }
+    nomon_has_cmd() {
+        local cmd="$1"
+        [[ -n "$cmd" ]] || return 1
+        if [[ "$cmd" == */* ]]; then
+            [[ -x "$cmd" && ! -d "$cmd" ]]
+        else
+            command -v -- "$cmd" >/dev/null 2>&1
+        fi
+    }
     nomon_require_cmd() {
-        command -v -- "$1" >/dev/null 2>&1 || { nomon_log_error "'$1' command not found. ${2:-}"; return 1; }
+        nomon_has_cmd "$1" || { nomon_log_error "'$1' command not found. ${2:-}"; return 1; }
     }
     nomon_validate_slug() {
         local LC_ALL=C
@@ -77,11 +86,18 @@ LOCALE_INSTALL_BASE="${NOMON_LOCALE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/lo
 
 MODE="build"
 INCLUDE_ALL=0
+if [[ "${STRICT_I18N:-0}" == "1" ]]; then
+    STRICT_I18N=1
+else
+    STRICT_I18N=0
+fi
+WITH_TOOL_LOCALES=0
+WARNED_MISSING_MSGFMT=0
 RAW_TARGETS=()
 
 usage() {
     cat <<EOF
-Usage: $0 [--build|--install|--pack|--uninstall] [--all] [extension-slug ...]
+Usage: $0 [--build|--install|--pack|--uninstall] [--all] [--strict-i18n] [--with-tool-locales] [extension-slug ...]
        $0 --install island inset
        $0 --install island,inset
        $0 --install all
@@ -90,12 +106,14 @@ EOF
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --build)     MODE="build"; shift ;;
-        --install)   MODE="install"; shift ;;
-        --pack)      MODE="pack"; shift ;;
-        --uninstall) MODE="uninstall"; shift ;;
-        --all)       INCLUDE_ALL=1; shift ;;
-        -h|--help)   usage; exit 0 ;;
+        --build)             MODE="build"; shift ;;
+        --install)           MODE="install"; shift ;;
+        --pack)              MODE="pack"; shift ;;
+        --uninstall)         MODE="uninstall"; shift ;;
+        --all)               INCLUDE_ALL=1; shift ;;
+        --strict-i18n)       STRICT_I18N=1; shift ;;
+        --with-tool-locales) WITH_TOOL_LOCALES=1; shift ;;
+        -h|--help)           usage; exit 0 ;;
         --)
             shift
             while [[ $# -gt 0 ]]; do
@@ -114,6 +132,10 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [[ "$MODE" == "pack" ]]; then
+    STRICT_I18N=1
+fi
 
 sync_focus_app_launcher() {
     local action="$1"
@@ -252,6 +274,21 @@ bundle_shared_modules() {
     done
 }
 
+check_msgfmt_availability() {
+    local context="$1"
+    if nomon_has_cmd msgfmt; then
+        return 0
+    fi
+    if [[ "$STRICT_I18N" -eq 1 ]]; then
+        nomon_require_cmd "msgfmt" "Install GNU gettext to compile translations in ${context}." || return 1
+    fi
+    if [[ "$WARNED_MISSING_MSGFMT" -eq 0 ]]; then
+        WARNED_MISSING_MSGFMT=1
+        nomon_log_warn "msgfmt not found; skipping translation compilation (install GNU gettext to compile .mo catalogs)."
+    fi
+    return 2
+}
+
 compile_translations() {
     local ext_dir="$1"
     local out_dir="$2"
@@ -277,8 +314,7 @@ compile_translations() {
         return 1
     fi
 
-    nomon_require_cmd "msgfmt" "Install GNU gettext to compile translations in extensions/$slug/po/." || return 1
-
+    local -a po_files=()
     local po_file lang mo_dir
     for po_file in "$ext_dir/po"/*.po; do
         [[ -f "$po_file" ]] || continue
@@ -287,6 +323,22 @@ compile_translations() {
             nomon_log_error "invalid locale filename in extensions/$slug/po/: $(basename -- "$po_file")"
             return 1
         fi
+        po_files+=("$po_file")
+    done
+    if [[ "${#po_files[@]}" -eq 0 ]]; then
+        return 0
+    fi
+
+    local msgfmt_status=0
+    check_msgfmt_availability "extensions/$slug/po/" || msgfmt_status=$?
+    if [[ "$msgfmt_status" -eq 1 ]]; then
+        return 1
+    elif [[ "$msgfmt_status" -eq 2 ]]; then
+        return 0
+    fi
+
+    for po_file in "${po_files[@]}"; do
+        lang="$(basename -- "$po_file" .po)"
         mo_dir="$out_dir/locale/$lang/LC_MESSAGES"
         mkdir -p -- "$mo_dir"
         msgfmt --output-file="$mo_dir/${domain}.mo" -- "$po_file"
@@ -417,8 +469,7 @@ compile_tool_translations() {
         fi
 
         local domain="nomon-${tool}"
-        nomon_require_cmd "msgfmt" "Install GNU gettext to compile translations in tools/$tool/po/." || return 1
-
+        local -a po_files=()
         local po_file lang dist_mo_dir install_mo_dir
         local LC_ALL=C
         for po_file in "$po_dir"/*.po; do
@@ -428,6 +479,22 @@ compile_tool_translations() {
                 nomon_log_error "invalid locale filename in tools/$tool/po/: $(basename -- "$po_file")"
                 return 1
             fi
+            po_files+=("$po_file")
+        done
+        if [[ "${#po_files[@]}" -eq 0 ]]; then
+            continue
+        fi
+
+        local msgfmt_status=0
+        check_msgfmt_availability "tools/$tool/po/" || msgfmt_status=$?
+        if [[ "$msgfmt_status" -eq 1 ]]; then
+            return 1
+        elif [[ "$msgfmt_status" -eq 2 ]]; then
+            continue
+        fi
+
+        for po_file in "${po_files[@]}"; do
+            lang="$(basename -- "$po_file" .po)"
             dist_mo_dir="$DIST_DIR/locale/$lang/LC_MESSAGES"
             mkdir -p -- "$dist_mo_dir"
             msgfmt --output-file="$dist_mo_dir/${domain}.mo" -- "$po_file"
@@ -461,6 +528,9 @@ elif [[ "${#TARGETS[@]}" -gt 0 || "${#UUID_UNINSTALL_TARGETS[@]}" -gt 0 ]]; then
     for uuid in "${UUID_UNINSTALL_TARGETS[@]}"; do
         uninstall_uuid "$uuid"
     done
+    if [[ "$WITH_TOOL_LOCALES" -eq 1 && ( "$MODE" == "build" || "$MODE" == "install" ) ]]; then
+        compile_tool_translations
+    fi
 elif [[ "$MODE" == "uninstall" ]]; then
     echo "Error: --uninstall requires explicit extension target(s) or --all." >&2
     usage >&2
