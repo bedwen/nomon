@@ -726,6 +726,11 @@ function buildClipOverrideCss(resolvedTheme) {
     const borderWidth = isHc ? '2px' : '1px';
     const accentTint = accentAlpha(c, isLight ? 0.14 : 0.24);
     const accentBorder = accentAlpha(c, isLight ? 0.55 : 0.62);
+    const dangerTint = rgbaString(hexToRgb(c.semanticDanger), isLight ? 0.14 : 0.24);
+    const dangerHoverTint = rgbaString(hexToRgb(c.semanticDanger), isLight ? 0.22 : 0.34);
+    const dangerBorder = rgbaString(hexToRgb(c.semanticDanger), isHc ? 1.0 : (isLight ? 0.55 : 0.72));
+    const warningTint = rgbaString(hexToRgb(c.semanticWarning), isLight ? 0.12 : 0.14);
+    const warningBorder = rgbaString(hexToRgb(c.semanticWarning), isHc ? 1.0 : (isLight ? 0.48 : 0.35));
     const focusBorder = isHc ? c.borderExpanded : c.focusRing;
 
     return `/* Generated runtime theme overrides for Nomon Clip */
@@ -752,22 +757,65 @@ function buildClipOverrideCss(resolvedTheme) {
 .nomon-clip-search:focus,
 .nomon-clip-detail-editor:focus,
 .nomon-clip-icon-btn:focus,
+.nomon-clip-chips-nav-btn:focus,
 .nomon-clip-chip:focus,
-.nomon-clip-detail-btn:focus {
+.nomon-clip-detail-btn:focus,
+.nomon-clip-transform-btn:focus,
+.nomon-clip-color-action-btn:focus {
     border-color: ${focusBorder};
     box-shadow: inset 0 0 0 1px ${focusBorder};
 }
 
 .nomon-clip-icon-btn,
-.nomon-clip-detail-btn {
+.nomon-clip-chips-nav-btn,
+.nomon-clip-detail-btn,
+.nomon-clip-transform-btn,
+.nomon-clip-color-action-btn {
     background-color: ${c.surfaceControl};
     border: ${borderWidth} solid ${c.borderCard};
     color: ${c.inkPrimary};
 }
 
 .nomon-clip-icon-btn:hover,
+.nomon-clip-chips-nav-btn:hover,
 .nomon-clip-detail-btn:hover {
     background-color: ${c.surfaceControlHover};
+    color: ${c.inkHighlight};
+}
+
+.nomon-clip-transform-btn:hover,
+.nomon-clip-color-action-btn:hover {
+    background-color: ${c.surfaceControlHover};
+    border-color: ${accentBorder};
+    color: ${c.inkHighlight};
+}
+
+.nomon-clip-icon-btn:active,
+.nomon-clip-chips-nav-btn:active,
+.nomon-clip-transform-btn:active,
+.nomon-clip-color-action-btn:active {
+    background-color: ${c.surfaceControlPress};
+}
+
+.nomon-clip-clear-confirm {
+    background-color: ${dangerTint};
+    border-color: ${dangerBorder};
+    color: ${c.semanticDanger};
+}
+
+.nomon-clip-clear-confirm:hover {
+    background-color: ${dangerHoverTint};
+    border-color: ${dangerBorder};
+    color: ${c.semanticDanger};
+}
+
+.nomon-clip-incognito-banner {
+    background-color: ${warningTint};
+    border: ${borderWidth} solid ${warningBorder};
+}
+
+.nomon-clip-incognito-label {
+    color: ${c.semanticWarning};
 }
 
 .nomon-clip-chip,
@@ -822,6 +870,20 @@ function buildClipOverrideCss(resolvedTheme) {
     color: ${c.inkSecondary};
 }
 
+.nomon-clip-swatch {
+    border: ${borderWidth} solid ${c.borderCard};
+}
+
+.nomon-clip-thumb {
+    border: ${borderWidth} solid ${c.borderCard};
+    background-color: ${c.surfaceControl};
+}
+
+.nomon-clip-item-selected .nomon-clip-swatch,
+.nomon-clip-item-selected .nomon-clip-thumb {
+    border-color: ${c.borderExpanded};
+}
+
 .nomon-clip-item-index {
     background-color: ${c.surfaceControl};
     border-color: ${c.borderCard};
@@ -838,13 +900,35 @@ function buildClipOverrideCss(resolvedTheme) {
 .nomon-clip-empty-label,
 .nomon-clip-empty-subtitle,
 .nomon-clip-hint,
-.nomon-clip-detail-image-meta {
+.nomon-clip-detail-image-meta,
+.nomon-clip-detail-image-fallback {
     color: ${c.inkMuted};
+}
+
+.nomon-clip-empty-icon {
+    color: ${c.inkDisabled};
 }
 
 .nomon-clip-detail-scroll {
     background-color: ${c.surfaceDisabled};
     border-color: ${c.borderSubtle};
+}
+
+.nomon-clip-detail-image {
+    border: ${borderWidth} solid ${c.borderCard};
+    background-color: ${c.surfaceCard};
+}
+
+.nomon-clip-detail-feedback {
+    background-color: ${dangerTint};
+    border: ${borderWidth} solid ${dangerBorder};
+    color: ${c.semanticDanger};
+}
+
+.nomon-clip-detail-feedback-success {
+    background-color: ${accentTint};
+    border-color: ${accentBorder};
+    color: ${isHc ? c.inkPrimary : c.focusAccent};
 }
 
 .nomon-clip-row-btn {
@@ -856,6 +940,11 @@ function buildClipOverrideCss(resolvedTheme) {
     color: ${c.inkPrimary};
 }
 
+.nomon-clip-row-btn-delete:hover {
+    background-color: ${dangerTint};
+    color: ${c.semanticDanger};
+}
+
 .nomon-clip-item-selected .nomon-clip-row-btn {
     color: ${c.inkSecondary};
 }
@@ -865,6 +954,12 @@ function buildClipOverrideCss(resolvedTheme) {
     color: ${c.inkHighlight};
 }
 
+.nomon-clip-item-selected .nomon-clip-row-btn-delete:hover {
+    background-color: ${dangerTint};
+    color: ${c.semanticDanger};
+}
+
+.nomon-clip-row-pin-indicator,
 .nomon-clip-row-btn-pinned,
 .nomon-clip-item-selected .nomon-clip-row-btn-pinned {
     color: ${c.focusAccent};
@@ -897,6 +992,12 @@ function buildFocusOverrideCss(resolvedTheme) {
     const borderWidth = isHc ? '2px' : '1px';
     const accentBorder = accentAlpha(c, isLight ? 0.50 : 0.55);
     const focusShadow = `inset 0 0 0 2px ${c.focusRing}`;
+    const backdropPrimary = isHc
+        ? 'rgba(0, 0, 0, 0.84)'
+        : (isLight ? 'rgba(0, 0, 0, 0.42)' : 'rgba(6, 7, 10, 0.72)');
+    const backdropSecondary = isHc
+        ? 'rgba(0, 0, 0, 0.68)'
+        : (isLight ? 'rgba(0, 0, 0, 0.28)' : 'rgba(6, 7, 10, 0.54)');
 
     return `/* Generated runtime theme overrides for Nomon Focus */
 .nomon-focus-capsule,
@@ -905,6 +1006,18 @@ function buildFocusOverrideCss(resolvedTheme) {
     background-color: ${c.surfaceBase};
     border: ${borderWidth} solid ${c.borderExpanded};
     color: ${c.inkPrimary};
+}
+
+.nomon-focus-capsule-paused {
+    border: ${borderWidth} solid ${c.borderSubtle};
+}
+
+.nomon-focus-break-backdrop {
+    background-color: ${backdropPrimary};
+}
+
+.nomon-focus-break-backdrop-secondary {
+    background-color: ${backdropSecondary};
 }
 
 .nomon-focus-break-banner {
@@ -989,8 +1102,10 @@ function buildFileOverrideCss(resolvedTheme) {
         return '';
 
     const c = resolvedTheme.colors;
+    const isLight = !resolvedTheme.dark;
     const isHc = Boolean(resolvedTheme.highContrast);
     const borderWidth = isHc ? '2px' : '1px';
+    const warningBorder = rgbaString(hexToRgb(c.semanticWarning), isHc ? 1.0 : (isLight ? 0.55 : 0.65));
 
     return `/* Generated runtime theme overrides for Nomon File */
 .nomon-file-center-pill,
@@ -999,6 +1114,11 @@ function buildFileOverrideCss(resolvedTheme) {
     background-color: ${c.surfaceBase};
     border: ${borderWidth} solid ${c.borderExpanded};
     color: ${c.inkPrimary};
+}
+
+.nomon-file-tooltip-warn {
+    border-color: ${warningBorder};
+    color: ${c.semanticWarning};
 }
 
 .nomon-file-center-pill-busy {
@@ -1076,6 +1196,12 @@ function buildInsetOverrideCss(resolvedTheme) {
     background-color: ${swapBg};
     border: ${borderWidth} solid ${c.focusRing};
 }
+
+.nomon-inset-focus-border {
+    border-width: ${borderWidth};
+    border-color: ${accentAlpha(c, isHc ? 1.0 : 0.72)};
+    box-shadow: 0 0 8px 0 ${accentAlpha(c, isHc ? 0.36 : 0.24)}, inset 0 0 0 1px ${c.borderSubtle};
+}
 `;
 }
 
@@ -1090,6 +1216,8 @@ function buildTouchpadOverrideCss(resolvedTheme) {
     const edgeFillBg = accentAlpha(c, isLight ? 0.26 : 0.30);
     const toggledBg = accentAlpha(c, isLight ? 0.16 : 0.22);
     const toggledBorder = accentAlpha(c, 0.55);
+    const noticeTint = rgbaString(hexToRgb(c.semanticNotice), isLight ? 0.14 : 0.16);
+    const noticeBorder = rgbaString(hexToRgb(c.semanticNotice), isHc ? 1.0 : (isLight ? 0.48 : 0.38));
 
     return `/* Generated runtime theme overrides for Nomon Touchpad */
 .nomon-touchpad-hud {
@@ -1177,6 +1305,19 @@ function buildTouchpadOverrideCss(resolvedTheme) {
 
 .nomon-touchpad-edge-fill {
     background-color: ${edgeFillBg};
+}
+
+.nomon-touchpad-fallback-banner {
+    background-color: ${noticeTint};
+    border: ${borderWidth} solid ${noticeBorder};
+}
+
+.nomon-touchpad-fallback-icon {
+    color: ${c.semanticNotice};
+}
+
+.nomon-touchpad-fallback-label {
+    color: ${c.inkPrimary};
 }
 `;
 }
@@ -1311,6 +1452,42 @@ function buildCommandOverrideCss(resolvedTheme) {
 `;
 }
 
+function buildShelfOverrideCss(resolvedTheme) {
+    if (resolvedTheme.dark && !resolvedTheme.highContrast && !resolvedTheme.hasCustomColors)
+        return '';
+
+    const c = resolvedTheme.colors;
+    const isLight = !resolvedTheme.dark;
+    const isHc = Boolean(resolvedTheme.highContrast);
+    const borderWidth = isHc ? '2px' : '1px';
+    const dangerBorder = rgbaString(hexToRgb(c.semanticDanger), isHc ? 1.0 : (isLight ? 0.65 : 0.55));
+    const surfaceBg = isHc
+        ? c.surfaceBase
+        : rgbaString(hexToRgb(c.surfaceBase), isLight ? 0.96 : 0.94);
+
+    return `/* Generated runtime theme overrides for Nomon Shelf */
+.nomon-shelf-surface {
+    background-color: ${surfaceBg};
+    border: ${borderWidth} solid ${c.borderExpanded};
+    color: ${c.inkPrimary};
+}
+
+.nomon-shelf-slot {
+    background-color: ${c.surfaceCard};
+    border: ${borderWidth} solid ${c.borderCard};
+    color: ${c.inkPrimary};
+}
+
+.nomon-shelf-slot-label {
+    color: ${c.inkPrimary};
+}
+
+.nomon-shelf-slot-missing {
+    border-color: ${dangerBorder};
+}
+`;
+}
+
 const BUILDERS = Object.freeze({
     island: buildIslandOverrideCss,
     clip: buildClipOverrideCss,
@@ -1319,6 +1496,7 @@ const BUILDERS = Object.freeze({
     file: buildFileOverrideCss,
     inset: buildInsetOverrideCss,
     touchpad: buildTouchpadOverrideCss,
+    shelf: buildShelfOverrideCss,
 });
 
 /**

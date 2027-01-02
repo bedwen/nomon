@@ -1072,7 +1072,7 @@ describe('Theme integration across Manager, Focus, and Shell extensions', () => 
             'ShellThemeService must deduplicate stylesheets via get_custom_stylesheets() on theme replacement'
         );
 
-        for (const slug of ['island', 'clip', 'focus', 'file', 'inset', 'touchpad']) {
+        for (const slug of ['island', 'clip', 'command', 'focus', 'file', 'inset', 'touchpad', 'shelf']) {
             const extSrc = await readTextFile(`extensions/${slug}/extension.js`);
             assert(
                 extSrc.includes(`new ShellThemeService(this._tracker, '${slug}'`),
@@ -1586,5 +1586,153 @@ describe('Theme integration across Manager, Focus, and Shell extensions', () => 
             css.includes(`color: ${midnightDark.colors.focusAccent};\n    border-color: ${midnightDark.colors.focusAccent};`),
             'Manager CSS recording keycap rule must use custom focusAccent for text color'
         );
+    });
+
+    test('buildExtensionThemeOverrideCss covers every color-bearing .nomon-<slug>-* class across all 8 registered extensions', async () => {
+        const REGISTERED_SLUGS = ['island', 'clip', 'command', 'focus', 'file', 'inset', 'touchpad', 'shelf'];
+        const colorPropRe = /(?:^|;|\s)(?:color|background-color|background|border-color|border|border-top-color|border-bottom-color|border-left-color|border-right-color|border-top|border-bottom|border-left|border-right|box-shadow|-barlevel-background-color|-barlevel-active-background-color|-barlevel-border-color|-barlevel-active-border-color|caret-color|selected-color|selection-background-color)\s*:\s*([^;]+)/gi;
+        const colorValueRe = /#[0-9a-f]{3,8}\b|rgba?\s*\(/i;
+        const containerModifiers = new Set([
+            '.nomon-island-theme-light',
+            '.nomon-island-theme-high-contrast',
+            '.nomon-island-light',
+            '.nomon-island-high-contrast',
+        ]);
+
+        // Purity contract: shared/shellThemeCssLogic.js must never import gi:// or resource:///
+        const cssLogicSrc = await readTextFile('shared/shellThemeCssLogic.js');
+        assert(
+            !/from\s+['"](?:gi:\/\/|resource:\/\/\/)/.test(cssLogicSrc),
+            'shared/shellThemeCssLogic.js must remain pure with zero gi:// or resource:/// imports'
+        );
+
+        const defaultDark = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: false},
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
+        const lightTheme = resolveEffectiveTheme({
+            systemTheme: {dark: false, highContrast: false},
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
+        const hcDarkTheme = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: true},
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
+        const hcLightTheme = resolveEffectiveTheme({
+            systemTheme: {dark: false, highContrast: true},
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
+        const customTheme = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: false},
+            themeConfig: {
+                surfacePreset: THEME_SURFACE_PRESETS.MIDNIGHT,
+                accentMode: THEME_ACCENT_MODES.PRESET,
+                accentPreset: 'orange',
+                accentActiveControls: true,
+            },
+        });
+
+        for (const slug of REGISTERED_SLUGS) {
+            assertEqual(
+                buildExtensionThemeOverrideCss(slug, defaultDark),
+                '',
+                `${slug} must return empty CSS for default dark theme with no custom colors`
+            );
+
+            const stylesheet = await readTextFile(`extensions/${slug}/stylesheet.css`);
+            const stripped = stylesheet.replace(/\/\*[\s\S]*?\*\//g, '');
+            const classRe = new RegExp(`\\.nomon-${slug}-[A-Za-z0-9_-]+`, 'g');
+            const colorBearingClasses = new Set();
+            const ruleRe = /([^{}]+)\{([^{}]*)\}/g;
+            let match;
+            while ((match = ruleRe.exec(stripped)) !== null) {
+                const [, selectorBlock, body] = match;
+                colorPropRe.lastIndex = 0;
+                let propMatch;
+                let hasColorValue = false;
+                while ((propMatch = colorPropRe.exec(body)) !== null) {
+                    if (colorValueRe.test(propMatch[1])) {
+                        hasColorValue = true;
+                        break;
+                    }
+                }
+                if (!hasColorValue)
+                    continue;
+                const classes = selectorBlock.match(classRe) ?? [];
+                for (const cls of classes) {
+                    if (!containerModifiers.has(cls))
+                        colorBearingClasses.add(cls);
+                }
+            }
+
+            assert(
+                colorBearingClasses.size > 0,
+                `Expected at least one color-bearing .nomon-${slug}-* class in extensions/${slug}/stylesheet.css`
+            );
+
+            const boostRe = new RegExp(`(\\.nomon-${slug}-[A-Za-z0-9_-]+)\\1\\1\\1`);
+            for (const [label, theme] of [
+                ['light', lightTheme],
+                ['hc-dark', hcDarkTheme],
+                ['hc-light', hcLightTheme],
+                ['custom', customTheme],
+            ]) {
+                const css = buildExtensionThemeOverrideCss(slug, theme);
+                assertScopedBalancedCss(css, slug);
+                assert(
+                    boostRe.test(css),
+                    `${slug} ${label} CSS must boost selector specificity with 4x repeated class`
+                );
+                const coveredClasses = new Set(css.match(classRe) ?? []);
+                const missing = [...colorBearingClasses].filter(cls => !coveredClasses.has(cls)).sort();
+                assertDeepEqual(
+                    missing,
+                    [],
+                    `Uncovered color-bearing .nomon-${slug}-* classes in ${label} override CSS: ${missing.join(', ')}`
+                );
+            }
+        }
+
+        // Targeted semantic & cascade-order checks for newly covered Clip, File, Focus, and Shelf selectors
+        const clipLightCss = buildExtensionThemeOverrideCss('clip', lightTheme);
+        assert(
+            clipLightCss.indexOf('nomon-clip-clear-confirm') > clipLightCss.indexOf('nomon-clip-icon-btn,'),
+            'Clip override CSS must declare .nomon-clip-clear-confirm after .nomon-clip-icon-btn'
+        );
+        assert(
+            clipLightCss.indexOf('nomon-clip-detail-feedback-success') > clipLightCss.indexOf('nomon-clip-detail-feedback'),
+            'Clip override CSS must declare .nomon-clip-detail-feedback-success after .nomon-clip-detail-feedback'
+        );
+        assert(
+            clipLightCss.indexOf('nomon-clip-row-btn-delete:hover') > clipLightCss.indexOf('nomon-clip-row-btn:hover'),
+            'Clip override CSS must declare .nomon-clip-row-btn-delete:hover after .nomon-clip-row-btn:hover'
+        );
+        assert(
+            clipLightCss.includes(`color: ${lightTheme.colors.semanticWarning};`),
+            'Clip light override CSS must apply semanticWarning to incognito banner label'
+        );
+        assert(
+            clipLightCss.includes(`color: ${lightTheme.colors.semanticDanger};`),
+            'Clip light override CSS must apply semanticDanger to danger controls and feedback'
+        );
+
+        const fileLightCss = buildExtensionThemeOverrideCss('file', lightTheme);
+        assert(
+            fileLightCss.includes('.nomon-file-tooltip-warn') &&
+                fileLightCss.includes(`color: ${lightTheme.colors.semanticWarning};`),
+            'File light override CSS must style .nomon-file-tooltip-warn with semanticWarning'
+        );
+
+        const focusHcCss = buildExtensionThemeOverrideCss('focus', hcLightTheme);
+        assert(
+            focusHcCss.includes('.nomon-focus-capsule-paused') &&
+                focusHcCss.includes(`border: 2px solid ${hcLightTheme.colors.borderSubtle};`),
+            'Focus HC override CSS must style .nomon-focus-capsule-paused with 2px borderSubtle'
+        );
+
+        const shelfLightCss = buildExtensionThemeOverrideCss('shelf', lightTheme);
+        for (const cls of ['.nomon-shelf-surface', '.nomon-shelf-slot', '.nomon-shelf-slot-label', '.nomon-shelf-slot-missing']) {
+            assert(shelfLightCss.includes(cls), `Shelf light override CSS must cover ${cls}`);
+        }
     });
 });
