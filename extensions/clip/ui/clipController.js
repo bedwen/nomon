@@ -143,11 +143,15 @@ export class ClipController {
             pushModal: (actor, params) => Main.pushModal(actor, params),
             popModal: grab => Main.popModal(grab),
             stage: global.stage,
+            overview: Main.overview,
+            layoutManager: Main.layoutManager,
             Clutter,
             actionMode: Shell.ActionMode.POPUP,
             dismissOnOutsidePress: true,
             dismissOnEscape: false,
             dismissOnFocusLoss: true,
+            dismissOnOverview: true,
+            dismissOnMonitorsChanged: true,
         });
 
         this._tracker.addCleanup(() => {
@@ -201,7 +205,10 @@ export class ClipController {
             shelfBridgeAvailable: Boolean(this._deps.isShelfBridgeAvailable?.()),
         });
         this.refresh();
-        this._modal.acquire();
+        if (!this._modal.acquire()) {
+            this.close();
+            return;
+        }
     }
 
     setAutoPasteState(autoPaste, autoPasteAvailable = true) {

@@ -74,11 +74,15 @@ export class CommandController {
             pushModal: (actor, params) => Main.pushModal(actor, params),
             popModal: grab => Main.popModal(grab),
             stage: global.stage,
+            overview: Main.overview,
+            layoutManager: Main.layoutManager,
             Clutter,
             actionMode: Shell.ActionMode.POPUP,
             dismissOnOutsidePress: true,
             dismissOnEscape: true,
             dismissOnFocusLoss: true,
+            dismissOnOverview: true,
+            dismissOnMonitorsChanged: true,
         });
 
         this._tracker.addCleanup(() => {
@@ -199,7 +203,10 @@ export class CommandController {
             }
             this._isOpening = false;
             this._view.open(workArea);
-            this._modal.acquire();
+            if (!this._modal.acquire()) {
+                this.close();
+                return;
+            }
         };
 
         const initialQuery = this._runQuery().catch(() => false);
