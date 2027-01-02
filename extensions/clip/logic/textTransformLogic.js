@@ -931,15 +931,19 @@ export function resolveSelectBehavior({autoPaste = false, shiftPressed = false} 
 
 /**
  * Formats the primary Enter / Shift+Enter hint label for the palette footer
- * based on the current `auto-paste` preference.
+ * based on the current `auto-paste` preference and backend availability.
  *
  * @param {boolean} [autoPaste=false]
+ * @param {boolean} [autoPasteAvailable=true]
  * @returns {string}
  */
-export function formatSelectFooterHint(autoPaste = false) {
-    return Boolean(autoPaste)
-        ? 'Enter Paste · Shift Copy'
-        : 'Enter Copy · Shift Paste';
+export function formatSelectFooterHint(autoPaste = false, autoPasteAvailable = true) {
+    if (Boolean(autoPaste)) {
+        return Boolean(autoPasteAvailable)
+            ? 'Enter Paste · Shift Copy'
+            : 'Enter Copy · Auto-paste unavailable';
+    }
+    return 'Enter Copy · Shift Paste';
 }
 
 /**
@@ -949,12 +953,14 @@ export function formatSelectFooterHint(autoPaste = false) {
  * @param {object} [options]
  * @param {'list'|'preview'|'edit'} [options.mode='list']
  * @param {boolean} [options.autoPaste=false]
+ * @param {boolean} [options.autoPasteAvailable=true]
  * @param {boolean} [options.editable=true]
  * @returns {string}
  */
 export function formatContextualFooterHint({
     mode = 'list',
     autoPaste = false,
+    autoPasteAvailable = true,
     editable = true,
 } = {}) {
     if (mode === 'edit')
@@ -964,5 +970,5 @@ export function formatContextualFooterHint({
             ? 'Ctrl+Space Close · F2 Edit · Esc Back'
             : 'Ctrl+Space Close · Ctrl+P Pin · Esc Back';
     }
-    return `${formatSelectFooterHint(autoPaste)} · Ctrl+Space Preview · F2 Edit · Esc Close`;
+    return `${formatSelectFooterHint(autoPaste, autoPasteAvailable)} · Ctrl+Space Preview · F2 Edit · Esc Close`;
 }
