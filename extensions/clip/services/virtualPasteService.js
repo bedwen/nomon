@@ -10,11 +10,16 @@
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 
-import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {getInputSourceManager} from 'resource:///org/gnome/shell/ui/status/keyboard.js';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {isTerminalWmClass} from '../logic/privacyFilter.js';
-import {PASTE_DELAY_MS, VirtualPasteController} from '../logic/virtualPaste.js';
+import {
+    PASTE_DELAY_MS,
+    VirtualPasteController,
+    resolveActiveXkbLayout,
+    resolveDefaultSeat,
+} from '../logic/virtualPaste.js';
 
 export class VirtualPasteService {
     /**
@@ -26,10 +31,10 @@ export class VirtualPasteService {
         this._controller = new VirtualPasteController({
             tracker,
             settings,
-            getSeat: () => global.stage?.context?.get_backend?.()?.get_default_seat?.() ?? null,
+            getSeat: () => resolveDefaultSeat({globalObj: global, clutter: Clutter}),
             getMonotonicTimeUs: () => GLib.get_monotonic_time(),
             getFocusWmClass: () => global.display?.focus_window?.get_wm_class?.() ?? '',
-            getActiveXkbLayout: () => Main.inputSourceManager?.currentSource?.xkbId ?? '',
+            getActiveXkbLayout: () => resolveActiveXkbLayout(getInputSourceManager),
             keyvalV: Clutter.KEY_v,
             isObjectDisposed,
             keyDeviceType: Clutter.InputDeviceType.KEYBOARD_DEVICE,
