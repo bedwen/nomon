@@ -7,7 +7,7 @@ SHELL_QUOTE = '$(subst $(SQUOTE),$(SQUOTE)"$(SQUOTE)"$(SQUOTE),$(1))'
 EXT_ARGS = $(foreach t,$(EXT_TARGETS),$(call SHELL_QUOTE,$(t)))
 COEXISTENCE_FLAG := $(if $(filter 1 true yes on,$(strip $(value COEXISTENCE))),--coexistence)
 
-.PHONY: help new build install update uninstall pack pot i18n-pot check test ui focus install-focus-app uninstall-focus-app site dev test-visual logs clean
+.PHONY: help new build install update uninstall pack pot i18n-pot check test ui install-manager-app uninstall-manager-app focus install-focus-app uninstall-focus-app site dev test-visual logs clean
 
 help:
 	@echo "Nomon — Zero-Dependency GNOME Shell Extension Infrastructure"
@@ -23,6 +23,8 @@ help:
 	@echo "  make check                              Run sync I/O, monkey-patch, and schema checks"
 	@echo "  make test                               Run GJS unit test suite"
 	@echo "  make ui                                 Open native GTK 4 / Libadwaita manager UI"
+	@echo "  make install-manager-app                Install ~/.local/bin/nomon-manager and .desktop entry"
+	@echo "  make uninstall-manager-app              Remove Manager launcher and .desktop entry"
 	@echo "  make focus                              Open standalone GTK 4 / Libadwaita Focus app"
 	@echo "  make install-focus-app                  Install ~/.local/bin/nomon-focus and .desktop entry"
 	@echo "  make uninstall-focus-app                Remove Focus launcher and .desktop entry"
@@ -67,6 +69,12 @@ test:
 
 ui:
 	@gjs -m "$(ROOT_DIR)/tools/manager.js" "$(ROOT_DIR)"
+
+install-manager-app:
+	@./scripts/install-manager-app.sh --install
+
+uninstall-manager-app:
+	@./scripts/install-manager-app.sh --uninstall
 
 focus:
 	@gjs -m "$(ROOT_DIR)/tools/focus.js"

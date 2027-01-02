@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Nomon Manager
+Comment=Manage and configure Nomon GNOME Shell extensions
+Exec=@EXEC@
+Icon=local.nomon.Manager
+Terminal=false
+Categories=Utility;Settings;GTK;
+StartupNotify=true
+StartupWMClass=local.nomon.Manager
