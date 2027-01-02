@@ -480,6 +480,49 @@ export class NomonFocusApp {
         }
         this._tracker.dispose();
         this._window = null;
+        this._themeConfigService = null;
+    }
+
+    _readAdwGnomeThemeExtras(styleManager) {
+        if (!styleManager)
+            return null;
+        const extra = {};
+        try {
+            if (typeof styleManager.dark === 'boolean') {
+                extra.dark = styleManager.dark;
+            } else if (typeof styleManager.get_dark === 'function') {
+                const dark = styleManager.get_dark();
+                if (typeof dark === 'boolean')
+                    extra.dark = dark;
+            }
+        } catch {
+            // Dark theme state unavailable
+        }
+        try {
+            if (typeof styleManager.high_contrast === 'boolean') {
+                extra.highContrast = styleManager.high_contrast;
+            } else if (typeof styleManager.get_high_contrast === 'function') {
+                const highContrast = styleManager.get_high_contrast();
+                if (typeof highContrast === 'boolean')
+                    extra.highContrast = highContrast;
+            }
+        } catch {
+            // High-contrast state unavailable
+        }
+        if (typeof styleManager.get_accent_color_rgba === 'function') {
+            try {
+                const rgba = styleManager.get_accent_color_rgba();
+                if (rgba && typeof rgba.red === 'number') {
+                    const hexByte = v => Math.min(255, Math.max(0, Math.round(v * 255)))
+                        .toString(16)
+                        .padStart(2, '0');
+                    extra.accentRgbaHex = `#${hexByte(rgba.red)}${hexByte(rgba.green)}${hexByte(rgba.blue)}`;
+                }
+            } catch {
+                // Accent color RGBA unavailable
+            }
+        }
+        return extra;
     }
 
     _onActivate() {
@@ -493,28 +536,20 @@ export class NomonFocusApp {
             styleManager.set_color_scheme(Adw.ColorScheme.DEFAULT);
 
         this._themeConfigService = new ThemeConfigService(this._tracker, {
-            getExtraGnomeTheme: () => {
-                if (!styleManager || typeof styleManager.get_accent_color_rgba !== 'function')
-                    return null;
-                try {
-                    const rgba = styleManager.get_accent_color_rgba();
-                    if (rgba && typeof rgba.red === 'number') {
-                        const hexByte = v => Math.min(255, Math.max(0, Math.round(v * 255)))
-                            .toString(16)
-                            .padStart(2, '0');
-                        return {
-                            accentRgbaHex: `#${hexByte(rgba.red)}${hexByte(rgba.green)}${hexByte(rgba.blue)}`,
-                        };
-                    }
-                } catch {
-                    // Accent color RGBA unavailable
-                }
-                return null;
-            },
+            getExtraGnomeTheme: () => this._readAdwGnomeThemeExtras(styleManager),
             onChange: (_resolved, config, gnomeTheme) => {
                 this._window?.setThemeConfig?.(config, gnomeTheme);
             },
         });
+
+        if (styleManager && typeof styleManager.connect === 'function') {
+            this._tracker.connect(styleManager, 'notify::dark', () => {
+                this._themeConfigService?.notifyIfChanged?.();
+            });
+            this._tracker.connect(styleManager, 'notify::high-contrast', () => {
+                this._themeConfigService?.notifyIfChanged?.();
+            });
+        }
 
         this._audio = new AmbientAudioService(this._tracker);
         this._settings = loadFocusSettings();

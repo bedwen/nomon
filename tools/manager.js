@@ -381,6 +381,28 @@ export class NomonManagerApp {
         if (!styleManager)
             return null;
         const extra = {};
+        try {
+            if (typeof styleManager.dark === 'boolean') {
+                extra.dark = styleManager.dark;
+            } else if (typeof styleManager.get_dark === 'function') {
+                const dark = styleManager.get_dark();
+                if (typeof dark === 'boolean')
+                    extra.dark = dark;
+            }
+        } catch {
+            // Dark theme state unavailable
+        }
+        try {
+            if (typeof styleManager.high_contrast === 'boolean') {
+                extra.highContrast = styleManager.high_contrast;
+            } else if (typeof styleManager.get_high_contrast === 'function') {
+                const highContrast = styleManager.get_high_contrast();
+                if (typeof highContrast === 'boolean')
+                    extra.highContrast = highContrast;
+            }
+        } catch {
+            // High-contrast state unavailable
+        }
         if (typeof styleManager.get_accent_color_rgba === 'function') {
             try {
                 const rgba = styleManager.get_accent_color_rgba();
@@ -435,6 +457,15 @@ export class NomonManagerApp {
                 onChange: (_resolved, config, gnomeTheme) => {
                     this._window?.setThemeConfig?.(config, gnomeTheme);
                 },
+            });
+        }
+
+        if (styleManager && typeof styleManager.connect === 'function') {
+            this._tracker.connect(styleManager, 'notify::dark', () => {
+                this._themeConfigService?.notifyIfChanged?.();
+            });
+            this._tracker.connect(styleManager, 'notify::high-contrast', () => {
+                this._themeConfigService?.notifyIfChanged?.();
             });
         }
 

@@ -145,6 +145,7 @@ import {FocusSessionFileService} from '../tools/focus/services/focusSessionFileS
 import {NomonFocusApp} from '../tools/focus.js';
 import {readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
+import {ThemeConfigService} from '../shared/themeConfigService.js';
 import {createNomonPreviewRegistry} from '../tools/manager/previews/desktopPreviews.js';
 import {assert, assertDeepEqual, assertEqual, describe, sleep, test} from './harness.js';
 
@@ -839,6 +840,79 @@ describe('tools/focus logic and Manager preview', () => {
         const winSrc = await readTextFile('tools/focus/ui/focusWindow.js');
         assert(winSrc.includes("this._tracker.connect(this._styleManager, 'notify::dark'"), 'focusWindow.js must track notify::dark');
         assert(winSrc.includes("this._tracker.connect(this._styleManager, 'notify::high-contrast'"), 'focusWindow.js must track notify::high-contrast');
+        assert(
+            focusSrc.includes("this._tracker.connect(styleManager, 'notify::dark'") &&
+                focusSrc.includes("this._tracker.connect(styleManager, 'notify::high-contrast'") &&
+                focusSrc.includes('this._themeConfigService?.notifyIfChanged?.()'),
+            'tools/focus.js must connect styleManager notify::dark and notify::high-contrast to ThemeConfigService.notifyIfChanged()'
+        );
+    });
+
+    test('NomonFocusApp._readAdwGnomeThemeExtras forwards dark, highContrast, and accentRgbaHex safely to ThemeConfigService', () => {
+        const readExtras = NomonFocusApp.prototype._readAdwGnomeThemeExtras;
+
+        assertEqual(readExtras(null), null);
+        assertEqual(readExtras(undefined), null);
+        assertDeepEqual(readExtras({}), {});
+
+        const propResult = readExtras({
+            dark: false,
+            high_contrast: true,
+            get_accent_color_rgba: () => ({red: 1, green: 0.5, blue: 0}),
+        });
+        assertDeepEqual(propResult, {
+            dark: false,
+            highContrast: true,
+            accentRgbaHex: '#ff8000',
+        });
+
+        const getterResult = readExtras({
+            get_dark: () => false,
+            get_high_contrast: () => true,
+        });
+        assertDeepEqual(getterResult, {
+            dark: false,
+            highContrast: true,
+        });
+
+        const throwingManager = {
+            get dark() {
+                throw new Error('unavailable');
+            },
+            get high_contrast() {
+                throw new Error('unavailable');
+            },
+            get_accent_color_rgba() {
+                throw new Error('unavailable');
+            },
+        };
+        assertDeepEqual(readExtras(throwingManager), {});
+
+        const tracker = new ResourceTracker();
+        try {
+            const fakeIface = {
+                settings_schema: {has_key: () => true},
+                get_string: key => (key === 'color-scheme' ? 'default' : 'blue'),
+            };
+            const fakeA11y = {
+                settings_schema: {has_key: () => true},
+                get_boolean: () => false,
+            };
+            const fakeStyleManager = {dark: false, high_contrast: true};
+            const svc = new ThemeConfigService(tracker, {
+                interfaceSettings: fakeIface,
+                a11ySettings: fakeA11y,
+                getExtraGnomeTheme: () => readExtras(fakeStyleManager),
+                autoLoad: false,
+                watchFile: false,
+            });
+
+            const state = svc.getGnomeThemeState();
+            assertEqual(state.dark, false, 'Default color-scheme with styleManager.dark=false must resolve as Light');
+            assertEqual(state.highContrast, true, 'styleManager.high_contrast=true must resolve as High Contrast');
+        } finally {
+            tracker.dispose();
+        }
     });
 });
 
