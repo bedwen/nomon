@@ -40,19 +40,21 @@ export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS, themeState = null)
         ? colors.borderExpanded
         : (dark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(0, 0, 0, 0.24)');
 
+    const dangerRgb = hexToRgb(colors.semanticDanger);
     const errorPillBg = highContrast
-        ? (dark ? 'rgba(255, 123, 114, 0.24)' : 'rgba(165, 29, 45, 0.14)')
-        : (dark ? 'rgba(255, 69, 58, 0.18)' : 'rgba(192, 28, 40, 0.12)');
+        ? rgbaString(dangerRgb, dark ? 0.24 : 0.14)
+        : rgbaString(dangerRgb, dark ? 0.18 : 0.12);
     const errorPillBorder = highContrast
         ? colors.semanticDanger
-        : (dark ? 'rgba(255, 69, 58, 0.42)' : 'rgba(192, 28, 40, 0.44)');
+        : rgbaString(dangerRgb, dark ? 0.42 : 0.44);
 
+    const warningRgb = hexToRgb(colors.semanticWarning);
     const warningPillBg = highContrast
-        ? (dark ? 'rgba(255, 184, 77, 0.24)' : 'rgba(138, 69, 0, 0.14)')
-        : (dark ? 'rgba(255, 159, 10, 0.16)' : 'rgba(174, 95, 0, 0.12)');
+        ? rgbaString(warningRgb, dark ? 0.24 : 0.14)
+        : rgbaString(warningRgb, dark ? 0.16 : 0.12);
     const warningPillBorder = highContrast
         ? colors.semanticWarning
-        : (dark ? 'rgba(255, 159, 10, 0.38)' : 'rgba(174, 95, 0, 0.44)');
+        : rgbaString(warningRgb, dark ? 0.38 : 0.44);
 
     const accentRgb = hexToRgb(colors.focusAccent);
     const swatchPresetRules = ACCENT_PRESETS
@@ -66,11 +68,11 @@ export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS, themeState = null)
         : rgbaString(accentRgb, dark ? 0.36 : 0.34);
 
     const errorCardBg = highContrast
-        ? (dark ? 'rgba(255, 123, 114, 0.16)' : 'rgba(165, 29, 45, 0.10)')
-        : (dark ? 'rgba(255, 69, 58, 0.10)' : 'rgba(192, 28, 40, 0.08)');
+        ? rgbaString(dangerRgb, dark ? 0.16 : 0.10)
+        : rgbaString(dangerRgb, dark ? 0.10 : 0.08);
     const errorCardBorder = highContrast
         ? colors.semanticDanger
-        : (dark ? 'rgba(255, 69, 58, 0.36)' : 'rgba(192, 28, 40, 0.38)');
+        : rgbaString(dangerRgb, dark ? 0.36 : 0.38);
 
     return `
 window.nomon-manager-window {
@@ -517,11 +519,6 @@ entry.nomon-manager-hex-entry {
     background-color: ${colors.surfaceControl};
     border-radius: ${radii.pill}px;
     padding: 2px;
-}
-
-button.nomon-manager-keycap-recording {
-    border-color: ${colors.focusAccent};
-    color: ${colors.inkHighlight};
 }
 `;
 }

@@ -15,7 +15,7 @@ import Adw from 'gi://Adw?version=1';
 import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk?version=4.0';
 
-import {NOMON_COLORS} from '../../../../shared/designTokens.js';
+import {getNomonColors, resolveThemeState} from '../../../../shared/designTokens.js';
 import {
     TOUCHPAD_UDEV_GROUP_NAME,
     TOUCHPAD_UDEV_INSTALL_COMMAND,
@@ -129,15 +129,46 @@ const LAYER2_GESTURE_ROWS = [
 const EDGE_SPEC_MAP = new Map(EDGE_ACTION_OPTIONS.map(s => [s.id, s]));
 const GRID_SPEC_MAP = new Map(GRID_ACTION_OPTIONS.map(s => [s.id, s]));
 
-const CAIRO_COLORS = {
-    surfaceBase: parseColorToRgba(NOMON_COLORS.surfaceBase),
-    borderExpanded: parseColorToRgba(NOMON_COLORS.borderExpanded),
-    surfaceCard: parseColorToRgba(NOMON_COLORS.surfaceCard),
-    surfaceControl: parseColorToRgba(NOMON_COLORS.surfaceControl),
-    borderCard: parseColorToRgba(NOMON_COLORS.borderCard),
-    inkPrimary: parseColorToRgba(NOMON_COLORS.inkPrimary),
-    inkSecondary: parseColorToRgba(NOMON_COLORS.inkSecondary),
-};
+/**
+ * Resolves Cairo RGBA color tuples for the Touchpad surface schematic from the
+ * active theme state.
+ *
+ * @param {object|null|undefined} [themeState=null]
+ * @returns {{
+ *   surfaceBase: readonly [number, number, number, number],
+ *   borderExpanded: readonly [number, number, number, number],
+ *   surfaceCard: readonly [number, number, number, number],
+ *   surfaceControl: readonly [number, number, number, number],
+ *   borderCard: readonly [number, number, number, number],
+ *   inkPrimary: readonly [number, number, number, number],
+ *   inkSecondary: readonly [number, number, number, number],
+ * }}
+ */
+export function resolveTouchpadPreviewColors(themeState = null) {
+    const colors = getNomonColors(themeState);
+    return {
+        surfaceBase: parseColorToRgba(colors.surfaceBase),
+        borderExpanded: parseColorToRgba(colors.borderExpanded),
+        surfaceCard: parseColorToRgba(colors.surfaceCard),
+        surfaceControl: parseColorToRgba(colors.surfaceControl),
+        borderCard: parseColorToRgba(colors.borderCard),
+        inkPrimary: parseColorToRgba(colors.inkPrimary),
+        inkSecondary: parseColorToRgba(colors.inkSecondary),
+    };
+}
+
+function resolveInitialTheme(themeState) {
+    if (themeState !== null && themeState !== undefined)
+        return resolveThemeState(themeState);
+    try {
+        const styleManager = Adw.StyleManager?.get_default?.();
+        if (styleManager)
+            return resolveThemeState(styleManager);
+    } catch {
+        // Fall back to default theme state in headless test environments
+    }
+    return resolveThemeState(null);
+}
 
 function parseGridDimensions(layoutId) {
     switch (layoutId) {
@@ -217,15 +248,18 @@ function createStrvSlotComboRow({tracker, settings, key, index, title}) {
  * @param {object|null} [options.settings]
  * @param {import('../../../../shared/lifecycle.js').ResourceTracker} options.tracker
  * @param {object} [options.callbacks={}]
- * @returns {{widget: Adw.PreferencesPage|Adw.StatusPage, title: string}}
+ * @param {object|null} [options.themeState=null]
+ * @returns {{widget: Adw.PreferencesPage|Adw.StatusPage|Gtk.Box, title: string, onThemeChange?: (nextTheme: object|null) => void}}
  */
-export function buildTouchpadSettingsPage({extension, settings, tracker, callbacks = {}} = {}) {
+export function buildTouchpadSettingsPage({extension, settings, tracker, callbacks = {}, themeState = null} = {}) {
     if (!settings) {
         return {
             widget: createUnavailableSettingsPage(extension?.name || 'Nomon Touchpad'),
             title: PAGE_TITLE,
         };
     }
+
+    let activeTheme = resolveInitialTheme(themeState);
 
     const disableNestedScroll = prefPage => {
         const innerScroll = prefPage.get_first_child?.();
@@ -434,6 +468,7 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
         hexpand: true,
     });
     drawingArea.set_draw_func?.((_area, cr, width, height) => {
+        const cairoColors = resolveTouchpadPreviewColors(activeTheme);
         const pad = 10;
         const maxW = Math.max(40, width - pad * 2);
         const maxH = Math.max(40, height - pad * 2);
@@ -448,9 +483,9 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
         const sy = Math.round((height - sh) / 2);
 
         roundedRectPath(cr, sx, sy, sw, sh, 16);
-        cr.setSourceRGBA(...CAIRO_COLORS.surfaceBase);
+        cr.setSourceRGBA(...cairoColors.surfaceBase);
         cr.fillPreserve();
-        cr.setSourceRGBA(...CAIRO_COLORS.borderExpanded);
+        cr.setSourceRGBA(...cairoColors.borderExpanded);
         cr.setLineWidth(1);
         cr.stroke();
 
@@ -477,16 +512,16 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
             const ew = Math.max(4, edge.w * iw - gap);
             const eh = Math.max(4, edge.h * ih - gap);
             roundedRectPath(cr, ex, ey, ew, eh, 7);
-            cr.setSourceRGBA(...CAIRO_COLORS.surfaceCard);
+            cr.setSourceRGBA(...cairoColors.surfaceCard);
             cr.fillPreserve();
-            cr.setSourceRGBA(...CAIRO_COLORS.borderCard);
+            cr.setSourceRGBA(...cairoColors.borderCard);
             cr.setLineWidth(1);
             cr.stroke();
 
             const spec = EDGE_SPEC_MAP.get(edge.id);
             const text = edge.id === 'none' ? '' : (spec?.shortLabel ?? edge.id);
             if (text) {
-                cr.setSourceRGBA(...CAIRO_COLORS.inkSecondary);
+                cr.setSourceRGBA(...cairoColors.inkSecondary);
                 cr.selectFontFace('Sans', 0, 1);
                 cr.setFontSize(9.5);
                 const ext = cr.textExtents(text);
@@ -518,15 +553,15 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
                     const tw = Math.max(6, cw - gap);
                     const th = Math.max(6, ch - gap);
                     roundedRectPath(cr, tx, ty, tw, th, 8);
-                    cr.setSourceRGBA(...CAIRO_COLORS.surfaceControl);
+                    cr.setSourceRGBA(...cairoColors.surfaceControl);
                     cr.fillPreserve();
-                    cr.setSourceRGBA(...CAIRO_COLORS.borderCard);
+                    cr.setSourceRGBA(...cairoColors.borderCard);
                     cr.setLineWidth(1);
                     cr.stroke();
 
                     const actionId = actions[idx] ?? 'none';
                     const label = GRID_SPEC_MAP.get(actionId)?.shortLabel ?? '—';
-                    cr.setSourceRGBA(...CAIRO_COLORS.inkPrimary);
+                    cr.setSourceRGBA(...cairoColors.inkPrimary);
                     cr.selectFontFace('Sans', 0, 1);
                     cr.setFontSize(10);
                     const ext = cr.textExtents(label);
@@ -923,8 +958,16 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
     }
     permissionsPage.add(permissionsGroup);
 
+    const onThemeChange = nextTheme => {
+        if (tracker?.disposed)
+            return;
+        activeTheme = resolveThemeState(nextTheme);
+        drawingArea.queue_draw?.();
+    };
+
     return {
         widget: container,
         title: PAGE_TITLE,
+        onThemeChange,
     };
 }

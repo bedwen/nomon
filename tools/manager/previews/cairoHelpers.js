@@ -8,7 +8,6 @@
 import Cairo from 'cairo';
 
 import {
-    NOMON_COLORS,
     getNomonColors,
     resolveThemeState,
 } from '../../../shared/designTokens.js';
@@ -70,7 +69,7 @@ export function parseColorToRgba(colorStr) {
  *   dark: boolean,
  *   highContrast: boolean,
  *   variant: string,
- *   colors: typeof NOMON_COLORS,
+ *   colors: ReturnType<typeof getNomonColors>,
  *   overlaySurface: string,
  *   overlaySurfaceAlpha: number,
  *   overlayBorder: string,
@@ -228,7 +227,7 @@ export function drawDesktopBackdrop(
     // Optional subtle GNOME top bar (used for non-Island previews)
     if (showTopBar) {
         const barH = Math.max(12, Math.round(height * 0.075));
-        setTokenColor(cr, dark ? NOMON_COLORS.surfaceBase : colors.surfaceCard, dark ? 0.86 : 0.94);
+        setTokenColor(cr, dark ? colors.surfaceBase : colors.surfaceCard, dark ? 0.86 : 0.94);
         cr.rectangle(0, 0, width, barH);
         cr.fill();
 
@@ -262,7 +261,7 @@ export function drawDesktopBackdrop(
         const dockY = height - dockH - Math.max(7, Math.round(height * 0.038));
 
         roundedRectPath(cr, dockX, dockY, dockW, dockH, dockH / 2);
-        setTokenColor(cr, dark ? NOMON_COLORS.surfaceBase : colors.surfaceCard, dark ? 0.88 : 0.94);
+        setTokenColor(cr, dark ? colors.surfaceBase : colors.surfaceCard, dark ? 0.88 : 0.94);
         cr.fillPreserve();
         setTokenColor(
             cr,
