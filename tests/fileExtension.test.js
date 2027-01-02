@@ -1171,6 +1171,14 @@ describe('Nomon File - triggerPolicy & layering', () => {
             'fileMenuController must delegate modal grab and monitor lookup to ../lib/shared/popupModal.js'
         );
         assert(
+            menuSrc.includes('overview: Main.overview') &&
+            menuSrc.includes('layoutManager: Main.layoutManager') &&
+            menuSrc.includes('dismissOnFocusLoss: true') &&
+            menuSrc.includes('if (!this._modal.acquire())') &&
+            menuSrc.includes("reason: 'modal-unavailable'"),
+            'fileMenuController must wire overview/layoutManager transitions, dismissOnFocusLoss, and close on modal acquire failure'
+        );
+        assert(
             radialSrc.includes("from '../lib/shared/popupModal.js'") &&
             radialSrc.includes('animatePopupOpen(') &&
             radialSrc.includes('animatePopupClose(') &&
@@ -1956,6 +1964,156 @@ describe('shared/popupModal.js - Modal Lifecycle, Positioning & Animations', () 
         assertEqual(stage.listenerCount('captured-event'), 0);
         assertEqual(stage.listenerCount('notify::key-focus'), 0);
         assertEqual(session.acquire(), false);
+    });
+
+    test('PopupModalSession.acquire() aborts cleanly when pushModal returns null or throws', () => {
+        const actor = {
+            get_transformed_position: () => [0, 0],
+            get_transformed_size: () => [100, 100],
+            contains: () => false,
+        };
+
+        for (const mode of ['null', 'throw']) {
+            const tracker = new ResourceTracker();
+            const stage = createMockStage();
+            const overview = createMockStage();
+            const layoutManager = createMockStage();
+            let popCount = 0;
+
+            const session = new PopupModalSession(tracker, {
+                getActor: () => actor,
+                isVisible: () => true,
+                onDismiss: () => {},
+                pushModal: () => {
+                    if (mode === 'throw')
+                        throw new Error('modal busy');
+                    return null;
+                },
+                popModal: () => {
+                    popCount++;
+                },
+                stage,
+                overview,
+                layoutManager,
+                Clutter: FAKE_CLUTTER,
+                actionMode: 42,
+                dismissOnOutsidePress: true,
+                dismissOnEscape: true,
+                dismissOnFocusLoss: true,
+                dismissOnOverview: true,
+                dismissOnMonitorsChanged: true,
+            });
+
+            assertEqual(session.acquire(), false, `acquire() must return false when pushModal (${mode}) fails`);
+            assertEqual(session.isActive, false, `isActive must remain false when pushModal (${mode}) fails`);
+            assertEqual(stage.listenerCount('captured-event'), 0, 'captured-event must not connect on acquire failure');
+            assertEqual(stage.listenerCount('notify::key-focus'), 0, 'notify::key-focus must not connect on acquire failure');
+            assertEqual(stage.focusHistory.length, 0, 'set_key_focus must not be called on acquire failure');
+            assertEqual(overview.listenerCount('showing'), 0, 'overview showing must not connect on acquire failure');
+            assertEqual(layoutManager.listenerCount('monitors-changed'), 0, 'monitors-changed must not connect on acquire failure');
+            assertEqual(popCount, 0, 'popModal must not be called on acquire failure');
+
+            tracker.dispose();
+        }
+    });
+
+    test('PopupModalSession dismisses on overview showing and monitors-changed and disconnects cleanly', () => {
+        const tracker = new ResourceTracker();
+        const stage = createMockStage();
+        const overview = createMockStage();
+        const layoutManager = createMockStage();
+        const actor = {
+            get_transformed_position: () => [0, 0],
+            get_transformed_size: () => [100, 100],
+            contains: () => false,
+        };
+
+        let visible = true;
+        let dismissCount = 0;
+        let grabSeq = 0;
+        const popped = [];
+
+        const session = new PopupModalSession(tracker, {
+            getActor: () => actor,
+            isVisible: () => visible,
+            onDismiss: () => {
+                dismissCount++;
+                visible = false;
+                session.release();
+            },
+            pushModal: () => ({id: ++grabSeq}),
+            popModal: grab => popped.push(grab),
+            stage,
+            overview,
+            layoutManager,
+            Clutter: FAKE_CLUTTER,
+            actionMode: 42,
+            dismissOnOverview: true,
+            dismissOnMonitorsChanged: true,
+        });
+
+        // Overview showing dismisses visible popup and disconnects all transition listeners
+        assertEqual(session.acquire(), true);
+        assertEqual(overview.listenerCount('showing'), 1);
+        assertEqual(layoutManager.listenerCount('monitors-changed'), 1);
+
+        overview.emit('showing');
+        assertEqual(dismissCount, 1);
+        assertEqual(session.isActive, false);
+        assertEqual(popped.length, 1);
+        assertEqual(overview.listenerCount('showing'), 0);
+        assertEqual(layoutManager.listenerCount('monitors-changed'), 0);
+
+        // LayoutManager monitors-changed dismisses visible popup and disconnects cleanly
+        visible = true;
+        assertEqual(session.acquire(), true);
+        assertEqual(overview.listenerCount('showing'), 1);
+        assertEqual(layoutManager.listenerCount('monitors-changed'), 1);
+
+        layoutManager.emit('monitors-changed');
+        assertEqual(dismissCount, 2);
+        assertEqual(session.isActive, false);
+        assertEqual(popped.length, 2);
+        assertEqual(overview.listenerCount('showing'), 0);
+        assertEqual(layoutManager.listenerCount('monitors-changed'), 0);
+
+        // Hidden popup ignores transition signals without invoking onDismiss
+        visible = false;
+        assertEqual(session.acquire(), true);
+        overview.emit('showing');
+        layoutManager.emit('monitors-changed');
+        assertEqual(dismissCount, 2);
+        assertEqual(session.isActive, true);
+
+        // ResourceTracker.dispose() disconnects overview and layoutManager listeners
+        tracker.dispose();
+        assertEqual(session.isActive, false);
+        assertEqual(popped.length, 3);
+        assertEqual(overview.listenerCount('showing'), 0);
+        assertEqual(layoutManager.listenerCount('monitors-changed'), 0);
+
+        // Opt-out flags prevent connecting transition signals
+        const optOutTracker = new ResourceTracker();
+        const optOutSession = new PopupModalSession(optOutTracker, {
+            getActor: () => actor,
+            isVisible: () => true,
+            onDismiss: () => {
+                dismissCount++;
+            },
+            pushModal: () => ({id: ++grabSeq}),
+            popModal: () => {},
+            stage,
+            overview,
+            layoutManager,
+            Clutter: FAKE_CLUTTER,
+            actionMode: 42,
+            dismissOnOverview: false,
+            dismissOnMonitorsChanged: false,
+        });
+        assertEqual(optOutSession.acquire(), true);
+        assertEqual(overview.listenerCount('showing'), 0);
+        assertEqual(layoutManager.listenerCount('monitors-changed'), 0);
+        optOutTracker.dispose();
     });
 
     test('scale factor, animations, and top-chrome helpers work safely across animated, static, and headless modes', () => {

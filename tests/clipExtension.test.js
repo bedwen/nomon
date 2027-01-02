@@ -456,6 +456,12 @@ describe('Nomon Clip - clipStore & paletteGeometry', () => {
             'clipController must delegate modal grab and monitor lookup to ../lib/shared/popupModal.js'
         );
         assert(
+            src.includes('overview: Main.overview') &&
+            src.includes('layoutManager: Main.layoutManager') &&
+            src.includes('if (!this._modal.acquire())'),
+            'clipController must wire overview/layoutManager transitions and close on modal acquire failure'
+        );
+        assert(
             viewSrc.includes("from '../lib/shared/popupModal.js'") &&
             viewSrc.includes('animatePopupOpen(') &&
             viewSrc.includes('animatePopupClose(') &&

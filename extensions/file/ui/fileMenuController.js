@@ -64,8 +64,13 @@ export class FileMenuController {
             pushModal: (actor, params) => Main.pushModal(actor, params),
             popModal: grab => Main.popModal(grab),
             stage: global.stage,
+            overview: Main.overview,
+            layoutManager: Main.layoutManager,
             Clutter,
             actionMode: Shell.ActionMode.POPUP,
+            dismissOnFocusLoss: true,
+            dismissOnOverview: true,
+            dismissOnMonitorsChanged: true,
         });
     }
 
@@ -215,7 +220,10 @@ export class FileMenuController {
             filePaths: this._currentFiles,
             slices,
         });
-        this._modal.acquire();
+        if (!this._modal.acquire()) {
+            this.close();
+            return {ok: false, reason: 'modal-unavailable'};
+        }
         return {ok: true, reason: ''};
     }
 

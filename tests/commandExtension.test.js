@@ -876,6 +876,12 @@ describe('Nomon Command — Manager Integration, Theme CSS, and Static/Lifecycle
 
         const controllerSrc = readRepoFile('extensions/command/ui/commandController.js');
         assert(controllerSrc.includes('PopupModalSession'), 'CommandController must use PopupModalSession');
+        assert(
+            controllerSrc.includes('overview: Main.overview') &&
+            controllerSrc.includes('layoutManager: Main.layoutManager') &&
+            controllerSrc.includes('if (!this._modal.acquire())'),
+            'CommandController must wire overview/layoutManager transitions and close on modal acquire failure'
+        );
         assert(!/from\s+['"]\.\.\/services\//.test(controllerSrc), 'CommandController must not import from ../services/');
         assert(!/onExecute\?\.\(item\)\)\.catch\(\(\) => \{\}\)/.test(controllerSrc), 'CommandController must not swallow onExecute errors');
         assert(controllerSrc.includes('this._tracker.timeout('), 'CommandController must schedule feedback auto-close via ResourceTracker.timeout');

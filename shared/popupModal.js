@@ -394,15 +394,19 @@ export class PopupModalSession {
      * @param {() => object} options.getActor Returns the root popup actor.
      * @param {() => object} [options.getFocusActor] Returns the actor to receive key focus (defaults to `getActor`).
      * @param {() => boolean} options.isVisible Returns whether the popup is currently visible.
-     * @param {() => void} options.onDismiss Invoked when outside press, Escape, or focus loss dismisses the popup.
+     * @param {() => void} options.onDismiss Invoked when outside press, Escape, focus loss, or shell transition dismisses the popup.
      * @param {(actor: object, params: object) => object} options.pushModal Wrapper for `Main.pushModal`.
      * @param {(grab: object) => void} options.popModal Wrapper for `Main.popModal`.
      * @param {object} options.stage `global.stage`.
+     * @param {object|null} [options.overview=null] `Main.overview` signal emitter.
+     * @param {object|null} [options.layoutManager=null] `Main.layoutManager` signal emitter.
      * @param {object} options.Clutter `Clutter` namespace.
      * @param {number} options.actionMode Modal action mode (e.g. `Shell.ActionMode.POPUP`).
      * @param {boolean} [options.dismissOnOutsidePress=true]
      * @param {boolean} [options.dismissOnEscape=false]
      * @param {boolean} [options.dismissOnFocusLoss=false]
+     * @param {boolean} [options.dismissOnOverview=true]
+     * @param {boolean} [options.dismissOnMonitorsChanged=true]
      */
     constructor(tracker, {
         getActor,
@@ -412,11 +416,15 @@ export class PopupModalSession {
         pushModal,
         popModal,
         stage,
+        overview = null,
+        layoutManager = null,
         Clutter,
         actionMode,
         dismissOnOutsidePress = true,
         dismissOnEscape = false,
         dismissOnFocusLoss = false,
+        dismissOnOverview = true,
+        dismissOnMonitorsChanged = true,
     }) {
         this._tracker = tracker;
         this._getActor = getActor;
@@ -426,21 +434,33 @@ export class PopupModalSession {
         this._pushModal = pushModal;
         this._popModal = popModal;
         this._stage = stage;
+        this._overview = overview;
+        this._layoutManager = layoutManager;
         this._Clutter = Clutter;
         this._actionMode = actionMode;
         this._dismissOnOutsidePress = Boolean(dismissOnOutsidePress);
         this._dismissOnEscape = Boolean(dismissOnEscape);
         this._dismissOnFocusLoss = Boolean(dismissOnFocusLoss);
+        this._dismissOnOverview = Boolean(dismissOnOverview);
+        this._dismissOnMonitorsChanged = Boolean(dismissOnMonitorsChanged);
 
         this._grab = null;
         this._stageCaptureId = 0;
         this._focusNotifyId = 0;
+        this._overviewShowingId = 0;
+        this._monitorsChangedId = 0;
 
         this._tracker.addCleanup(() => this.release());
     }
 
     get isActive() {
-        return Boolean(this._grab || this._stageCaptureId || this._focusNotifyId);
+        return Boolean(
+            this._grab ||
+            this._stageCaptureId ||
+            this._focusNotifyId ||
+            this._overviewShowingId ||
+            this._monitorsChangedId
+        );
     }
 
     acquire() {
@@ -460,6 +480,9 @@ export class PopupModalSession {
         } catch {
             this._grab = null;
         }
+
+        if (!this._grab)
+            return false;
 
         if (this._stage && (this._dismissOnOutsidePress || this._dismissOnEscape)) {
             try {
@@ -494,6 +517,30 @@ export class PopupModalSession {
             }
         }
 
+        if (this._overview && this._dismissOnOverview) {
+            try {
+                this._overviewShowingId = this._tracker.connect(
+                    this._overview,
+                    'showing',
+                    () => this._onExternalTransition()
+                );
+            } catch {
+                this._overviewShowingId = 0;
+            }
+        }
+
+        if (this._layoutManager && this._dismissOnMonitorsChanged) {
+            try {
+                this._monitorsChangedId = this._tracker.connect(
+                    this._layoutManager,
+                    'monitors-changed',
+                    () => this._onExternalTransition()
+                );
+            } catch {
+                this._monitorsChangedId = 0;
+            }
+        }
+
         return true;
     }
 
@@ -506,6 +553,14 @@ export class PopupModalSession {
             this._tracker.disconnect(this._stage, this._focusNotifyId);
             this._focusNotifyId = 0;
         }
+        if (this._overviewShowingId) {
+            this._tracker.disconnect(this._overview, this._overviewShowingId);
+            this._overviewShowingId = 0;
+        }
+        if (this._monitorsChangedId) {
+            this._tracker.disconnect(this._layoutManager, this._monitorsChangedId);
+            this._monitorsChangedId = 0;
+        }
         if (!this._grab)
             return;
 
@@ -516,6 +571,12 @@ export class PopupModalSession {
         } catch {
             // Grab already popped
         }
+    }
+
+    _onExternalTransition() {
+        if (!this._isVisible?.())
+            return;
+        this._onDismiss?.();
     }
 
     _onStageKeyFocusChanged() {
