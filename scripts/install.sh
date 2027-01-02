@@ -11,6 +11,7 @@ if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/lib/common.sh" ]]; then
 else
     # Standalone fallback when install.sh is downloaded or piped without the repo
     nomon_log_info() { printf '==> %s\n' "$*"; }
+    nomon_log_warn() { printf 'Warning: %s\n' "$*" >&2; }
     nomon_log_error() { printf 'Error: %s\n' "$*" >&2; }
     nomon_install_base() {
         local b="${NOMON_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions}"
@@ -85,16 +86,26 @@ REPO="${NOMON_REPO:-bedwen/nomon}"
 INSTALL_BASE="$(nomon_install_base)"
 RELEASE_DIR="${NOMON_RELEASE_DIR:-}"
 GNOME_EXTENSIONS_BIN="${NOMON_GNOME_EXTENSIONS_BIN:-gnome-extensions}"
+XDG_DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
+[[ "$XDG_DATA_DIR" != "/" ]] && XDG_DATA_DIR="${XDG_DATA_DIR%/}"
+MANAGER_DATA_DIR="${XDG_DATA_DIR}/nomon"
+BIN_DIR="${NOMON_BIN_DIR:-${HOME}/.local/bin}"
+[[ "$BIN_DIR" != "/" ]] && BIN_DIR="${BIN_DIR%/}"
+APP_DIR="${XDG_DATA_DIR}/applications"
+ICON_DIR="${XDG_DATA_DIR}/icons/hicolor/scalable/apps"
 
 CORE_SLUGS=(clip command file focus inset island shelf)
 TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$'
 ZIP_NAME_REGEX='^[a-z][a-z0-9-]*@nomon\.local\.shell-extension\.zip$'
+MANAGER_ARCHIVE_NAME='nomon-manager.tar.gz'
 REPO_REGEX='^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
 
 MODE=""
 REQUESTED_EXTS=()
 PINNED_TAG=""
 DRY_RUN=0
+INSTALL_MANAGER=1
+HAS_MANAGER_ARCHIVE=0
 
 usage() {
     cat <<EOF
@@ -109,6 +120,7 @@ Options:
   --core                   Install or update the 7 core extensions (${CORE_SLUGS[*]})
   --all                    Install or update all available extensions in the release
   --tag <vX.Y.Z>           Pin a specific GitHub Release tag (default: latest release)
+  --no-manager             Skip installing or updating Nomon Manager (~/.local/bin/nomon-manager)
   --dry-run                Verify release manifest and print planned actions without installing
   -h, --help               Show this help message
 
@@ -215,6 +227,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --tag=*)
             PINNED_TAG="${1#--tag=}"
+            shift
+            ;;
+        --no-manager)
+            INSTALL_MANAGER=0
             shift
             ;;
         --dry-run)
@@ -341,7 +357,18 @@ fetch_release_asset() {
 }
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nomon-install.XXXXXX")"
-trap 'rm -rf -- "$TMP_DIR"' EXIT
+MANAGER_STAGE_DIR=""
+MANAGER_WRAPPER_TMP=""
+cleanup_install_tmp() {
+    rm -rf -- "$TMP_DIR"
+    if [[ -n "${MANAGER_STAGE_DIR:-}" && -e "$MANAGER_STAGE_DIR" ]]; then
+        rm -rf -- "$MANAGER_STAGE_DIR"
+    fi
+    if [[ -n "${MANAGER_WRAPPER_TMP:-}" && -e "$MANAGER_WRAPPER_TMP" ]]; then
+        rm -f -- "$MANAGER_WRAPPER_TMP"
+    fi
+}
+trap cleanup_install_tmp EXIT
 
 if [[ -n "$PINNED_TAG" ]]; then
     RELEASE_TAG="$PINNED_TAG"
@@ -360,20 +387,25 @@ AVAILABLE_SLUGS=()
 while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
     line="${raw_line%$'\r'}"
     [[ -z "$line" ]] && continue
-    if [[ ! "$line" =~ ^([0-9a-fA-F]{64})[[:space:]]+\*?([a-z][a-z0-9-]*@nomon\.local\.shell-extension\.zip)$ ]]; then
+    if [[ ! "$line" =~ ^([0-9a-fA-F]{64})[[:space:]]+\*?([a-z][a-z0-9-]*@nomon\.local\.shell-extension\.zip|nomon-manager\.tar\.gz)$ ]]; then
         echo "Error: invalid or unsafe entry in SHA256SUMS.txt: $line" >&2
         exit 1
     fi
     hash="${BASH_REMATCH[1]}"
-    zip_name="${BASH_REMATCH[2]}"
-    validate_zip_name "$zip_name" || exit 1
-    if [[ -n "${CHECKSUMS[$zip_name]+x}" ]]; then
-        echo "Error: duplicate entry in SHA256SUMS.txt for $zip_name" >&2
+    asset_name="${BASH_REMATCH[2]}"
+    if [[ -n "${CHECKSUMS[$asset_name]+x}" ]]; then
+        echo "Error: duplicate entry in SHA256SUMS.txt for $asset_name" >&2
         exit 1
     fi
-    CHECKSUMS["$zip_name"]="$hash"
-    slug="${zip_name%@nomon.local.shell-extension.zip}"
-    AVAILABLE_SLUGS+=("$slug")
+    if [[ "$asset_name" == "$MANAGER_ARCHIVE_NAME" ]]; then
+        CHECKSUMS["$asset_name"]="$hash"
+        HAS_MANAGER_ARCHIVE=1
+    else
+        validate_zip_name "$asset_name" || exit 1
+        CHECKSUMS["$asset_name"]="$hash"
+        slug="${asset_name%@nomon.local.shell-extension.zip}"
+        AVAILABLE_SLUGS+=("$slug")
+    fi
 done < "$SUMS_PATH"
 
 if [[ "${#AVAILABLE_SLUGS[@]}" -eq 0 ]]; then
@@ -449,9 +481,156 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
         zip_name="${slug}@nomon.local.shell-extension.zip"
         echo "  - ${slug}@nomon.local (${zip_name}, sha256=${CHECKSUMS[$zip_name]})"
     done
+    if [[ "$INSTALL_MANAGER" -eq 0 ]]; then
+        echo "  - Nomon Manager: skipped (--no-manager)"
+    elif [[ "$HAS_MANAGER_ARCHIVE" -eq 1 ]]; then
+        echo "  - Nomon Manager (${MANAGER_ARCHIVE_NAME}, sha256=${CHECKSUMS[$MANAGER_ARCHIVE_NAME]}) -> ${MANAGER_DATA_DIR} and ${BIN_DIR}/nomon-manager"
+    else
+        nomon_log_warn "Release ${RELEASE_TAG} does not include ${MANAGER_ARCHIVE_NAME}; Nomon Manager would be skipped."
+    fi
     echo "Dry run complete (no files were installed)."
     exit 0
 fi
+
+validate_manager_tarball() {
+    local archive_path="$1"
+    local entry_count=0
+    local has_manager_entry=0
+    local tar_list tar_verbose entry normalized line entry_type
+
+    if ! tar_list="$(tar -tzf "$archive_path")"; then
+        nomon_log_error "failed to inspect ${MANAGER_ARCHIVE_NAME}."
+        return 1
+    fi
+
+    while IFS= read -r entry; do
+        [[ -z "$entry" ]] && continue
+        entry_count=$((entry_count + 1))
+        if [[ "$entry" == /* || "$entry" == *".."* ]]; then
+            nomon_log_error "unsafe path in ${MANAGER_ARCHIVE_NAME}: '$entry'"
+            return 1
+        fi
+        normalized="${entry#./}"
+        if [[ "$normalized" == "tools/manager.js" ]]; then
+            has_manager_entry=1
+        fi
+    done <<< "$tar_list"
+
+    if [[ "$entry_count" -eq 0 ]]; then
+        nomon_log_error "${MANAGER_ARCHIVE_NAME} is empty."
+        return 1
+    fi
+
+    if ! tar_verbose="$(LC_ALL=C tar -tvzf "$archive_path")"; then
+        nomon_log_error "failed to inspect entries in ${MANAGER_ARCHIVE_NAME}."
+        return 1
+    fi
+
+    while IFS= read -r line; do
+        [[ -z "$line" ]] && continue
+        entry_type="${line:0:1}"
+        if [[ "$entry_type" != "-" && "$entry_type" != "d" ]]; then
+            nomon_log_error "unsafe entry type '${entry_type}' in ${MANAGER_ARCHIVE_NAME}: ${line}"
+            return 1
+        fi
+    done <<< "$tar_verbose"
+
+    if [[ "$has_manager_entry" -ne 1 ]]; then
+        nomon_log_error "${MANAGER_ARCHIVE_NAME} is missing required tools/manager.js entrypoint."
+        return 1
+    fi
+}
+
+install_manager_archive() {
+    if [[ "$INSTALL_MANAGER" -eq 0 ]]; then
+        return 0
+    fi
+    if [[ "$HAS_MANAGER_ARCHIVE" -eq 0 ]]; then
+        nomon_log_warn "Release ${RELEASE_TAG} does not include ${MANAGER_ARCHIVE_NAME}; skipping Nomon Manager installation."
+        return 0
+    fi
+
+    nomon_require_cmd "tar" "Cannot unpack ${MANAGER_ARCHIVE_NAME}." || return 1
+
+    if [[ -z "$MANAGER_DATA_DIR" || "$MANAGER_DATA_DIR" == "/" ]]; then
+        nomon_log_error "invalid Nomon Manager target directory: '$MANAGER_DATA_DIR'"
+        return 1
+    fi
+
+    local expected_hash="${CHECKSUMS[$MANAGER_ARCHIVE_NAME]}"
+    local archive_path="$TMP_DIR/$MANAGER_ARCHIVE_NAME"
+
+    echo "==> Downloading ${MANAGER_ARCHIVE_NAME}..."
+    fetch_release_asset "$MANAGER_ARCHIVE_NAME" "$archive_path"
+
+    if ! (cd "$TMP_DIR" && printf '%s  %s\n' "$expected_hash" "$MANAGER_ARCHIVE_NAME" | sha256sum -c --status -); then
+        echo "Error: SHA-256 checksum verification failed for ${MANAGER_ARCHIVE_NAME}. Aborting installation." >&2
+        return 1
+    fi
+    echo "Verified SHA-256: ${MANAGER_ARCHIVE_NAME}"
+
+    validate_manager_tarball "$archive_path" || return 1
+
+    local parent_dir
+    parent_dir="$(dirname -- "$MANAGER_DATA_DIR")"
+    mkdir -p -- "$parent_dir"
+
+    MANAGER_STAGE_DIR="$(mktemp -d "${parent_dir}/.nomon-manager-stage.XXXXXX")"
+    tar --no-same-owner --no-same-permissions -xzf "$archive_path" -C "$MANAGER_STAGE_DIR"
+
+    if [[ ! -f "$MANAGER_STAGE_DIR/tools/manager.js" || -L "$MANAGER_STAGE_DIR/tools/manager.js" ]]; then
+        nomon_log_error "unpacked ${MANAGER_ARCHIVE_NAME} is missing a valid regular tools/manager.js file."
+        return 1
+    fi
+
+    if [[ -e "$MANAGER_DATA_DIR" || -L "$MANAGER_DATA_DIR" ]]; then
+        local backup_dir
+        backup_dir="$(mktemp -d "${parent_dir}/.nomon-manager-backup.XXXXXX")"
+        mv -T -- "$MANAGER_DATA_DIR" "$backup_dir/prev"
+        if mv -T -- "$MANAGER_STAGE_DIR" "$MANAGER_DATA_DIR"; then
+            MANAGER_STAGE_DIR=""
+            rm -rf -- "$backup_dir"
+        else
+            mv -T -- "$backup_dir/prev" "$MANAGER_DATA_DIR" || true
+            rm -rf -- "$backup_dir"
+            return 1
+        fi
+    else
+        mv -T -- "$MANAGER_STAGE_DIR" "$MANAGER_DATA_DIR"
+        MANAGER_STAGE_DIR=""
+    fi
+
+    mkdir -p -- "$BIN_DIR"
+    local manager_entry_escaped
+    manager_entry_escaped="$(printf '%q' "$MANAGER_DATA_DIR/tools/manager.js")"
+    MANAGER_WRAPPER_TMP="$(mktemp "$BIN_DIR/.nomon-manager.XXXXXX")"
+    printf '#!/usr/bin/env bash\nexec gjs -m %s "$@"\n' "$manager_entry_escaped" > "$MANAGER_WRAPPER_TMP"
+    chmod 0755 -- "$MANAGER_WRAPPER_TMP"
+    mv -f -- "$MANAGER_WRAPPER_TMP" "$BIN_DIR/nomon-manager"
+    MANAGER_WRAPPER_TMP=""
+
+    local desktop_template="$MANAGER_DATA_DIR/assets/local.nomon.Manager.desktop.in"
+    if [[ -f "$desktop_template" && ! -L "$desktop_template" ]]; then
+        mkdir -p -- "$APP_DIR"
+        awk -v rep="$BIN_DIR/nomon-manager" '{
+            while ((i = index($0, "@EXEC@")) > 0) {
+                $0 = substr($0, 1, i - 1) rep substr($0, i + 6)
+            }
+            print
+        }' "$desktop_template" > "$APP_DIR/local.nomon.Manager.desktop"
+        if nomon_has_cmd update-desktop-database; then
+            update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
+        fi
+    fi
+
+    local icon_src="$MANAGER_DATA_DIR/assets/icons/hicolor/scalable/apps/local.nomon.Manager.svg"
+    if [[ -f "$icon_src" && ! -L "$icon_src" ]]; then
+        mkdir -p -- "$ICON_DIR"
+        cp -- "$icon_src" "$ICON_DIR/local.nomon.Manager.svg"
+    fi
+
+    echo "Installed Nomon Manager: ${MANAGER_DATA_DIR} (wrapper: ${BIN_DIR}/nomon-manager)"
+}
 
 for slug in "${TARGET_SLUGS[@]}"; do
     zip_name="${slug}@nomon.local.shell-extension.zip"
@@ -471,6 +650,8 @@ for slug in "${TARGET_SLUGS[@]}"; do
     "$GNOME_EXTENSIONS_BIN" install --force -- "$zip_path"
     echo "Installed: ${slug}@nomon.local"
 done
+
+install_manager_archive || exit 1
 
 echo ""
 echo "Installed/updated ${#TARGET_SLUGS[@]} Nomon extension(s) from release ${RELEASE_TAG}: ${TARGET_SLUGS[*]}."

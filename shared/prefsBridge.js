@@ -26,9 +26,11 @@ import {ResourceTracker} from './lifecycle.js';
 
 const NOMON_UUID_SUFFIX = '@nomon.local';
 const VALID_SLUG_RE = /^[a-z][a-z0-9-]*$/;
-const SHELL_EXTENSIONS_BUS = 'org.gnome.Shell.Extensions';
-const SHELL_EXTENSIONS_PATH = '/org/gnome/Shell';
-const SHELL_EXTENSIONS_IFACE = 'org.gnome.Shell.Extensions';
+// GNOME Shell owns 'org.gnome.Shell' and exports the 'org.gnome.Shell.Extensions'
+// interface at '/org/gnome/Shell' (matching tools/manager/services/shellDbusService.js).
+export const SHELL_EXTENSIONS_BUS = 'org.gnome.Shell';
+export const SHELL_EXTENSIONS_PATH = '/org/gnome/Shell';
+export const SHELL_EXTENSIONS_IFACE = 'org.gnome.Shell.Extensions';
 const SHELL_EXTENSIONS_TIMEOUT_MS = 3000;
 
 /**

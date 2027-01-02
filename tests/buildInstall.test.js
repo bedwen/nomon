@@ -521,8 +521,20 @@ describe('Release Extension Zips Workflow Security', () => {
             'publish-release job must pin actions/attest-build-provenance to a full 40-char commit SHA'
         );
         assert(
-            publishJob.includes('dist/release/*.shell-extension.zip') && publishJob.includes('dist/release/SHA256SUMS.txt'),
-            'Build provenance attestation must cover extension ZIP archives and SHA256SUMS.txt'
+            publishJob.includes('dist/release/*.shell-extension.zip') &&
+            publishJob.includes('dist/release/nomon-manager.tar.gz') &&
+            publishJob.includes('dist/release/SHA256SUMS.txt'),
+            'Build provenance attestation must cover extension ZIP archives, nomon-manager.tar.gz, and SHA256SUMS.txt'
+        );
+        assert(
+            verifyJob.includes('dist/release/nomon-manager.tar.gz') &&
+            verifyJob.includes('tools/manager.js tools/manager shared assets') &&
+            verifyJob.includes('sha256sum ./*.shell-extension.zip ./nomon-manager.tar.gz'),
+            'verify job must package nomon-manager.tar.gz and include it in SHA256SUMS.txt'
+        );
+        assert(
+            publishJob.includes('gh release upload "$RELEASE_TAG" dist/release/*.shell-extension.zip dist/release/nomon-manager.tar.gz dist/release/SHA256SUMS.txt'),
+            'publish-release job must upload nomon-manager.tar.gz alongside extension zips'
         );
 
         // All uses: entries must be pinned to 40-char commit SHAs
@@ -963,6 +975,82 @@ describe('Shared Shell Library (scripts/lib/common.sh)', () => {
             assertEqual(badExtRes.ok, false, 'Standalone install.sh must reject invalid slug');
         } finally {
             removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('install-manager-app.sh and Makefile targets install and uninstall nomon-manager launcher, desktop entry, icon, and locales cleanly', async () => {
+        const tmpBase = GLib.dir_make_tmp('nomon-manager-app-install-XXXXXX');
+        const xdgDataHome = GLib.build_filenamev([tmpBase, 'xdg data']);
+        const binDir = GLib.build_filenamev([tmpBase, 'local bin']);
+        const localeDir = GLib.build_filenamev([xdgDataHome, 'locale']);
+        try {
+            // Verify Makefile help documents install-manager-app and uninstall-manager-app
+            const helpRes = await execCommand(['make', '-C', ROOT_DIR, '--no-print-directory', 'help']);
+            assertEqual(helpRes.ok, true, `make help failed: ${helpRes.stderr}`);
+            assert(helpRes.stdout.includes('make install-manager-app'), 'make help must document install-manager-app');
+            assert(helpRes.stdout.includes('make uninstall-manager-app'), 'make help must document uninstall-manager-app');
+
+            // Install via Makefile target in isolated directories (including spaces in paths)
+            const installRes = await execCommand([
+                '/usr/bin/env',
+                `XDG_DATA_HOME=${xdgDataHome}`,
+                `NOMON_BIN_DIR=${binDir}`,
+                `NOMON_LOCALE_DIR=${localeDir}`,
+                'make',
+                '-C',
+                ROOT_DIR,
+                '--no-print-directory',
+                'install-manager-app',
+            ]);
+            assertEqual(installRes.ok, true, `make install-manager-app failed: ${installRes.stderr}\n${installRes.stdout}`);
+
+            const wrapperPath = GLib.build_filenamev([binDir, 'nomon-manager']);
+            const desktopPath = GLib.build_filenamev([xdgDataHome, 'applications', 'local.nomon.Manager.desktop']);
+            const iconPath = GLib.build_filenamev([xdgDataHome, 'icons', 'hicolor', 'scalable', 'apps', 'local.nomon.Manager.svg']);
+            const frMoPath = GLib.build_filenamev([localeDir, 'fr', 'LC_MESSAGES', 'nomon-manager.mo']);
+
+            assertEqual(Gio.File.new_for_path(wrapperPath).query_exists(null), true, 'Expected nomon-manager wrapper to be installed');
+            assertEqual(Gio.File.new_for_path(desktopPath).query_exists(null), true, 'Expected local.nomon.Manager.desktop to be installed');
+            assertEqual(Gio.File.new_for_path(iconPath).query_exists(null), true, 'Expected local.nomon.Manager.svg icon to be installed');
+            assertEqual(Gio.File.new_for_path(frMoPath).query_exists(null), true, 'Expected fr nomon-manager.mo locale catalog to be installed');
+
+            const [, wrapperBytes] = Gio.File.new_for_path(wrapperPath).load_contents(null);
+            const wrapperText = new TextDecoder('utf-8').decode(wrapperBytes);
+            assert(wrapperText.includes('exec gjs -m '), 'Wrapper must exec gjs -m');
+            assert(wrapperText.includes('tools/manager.js') && wrapperText.includes('"$@"'), 'Wrapper must pass arguments to tools/manager.js');
+
+            const [, desktopBytes] = Gio.File.new_for_path(desktopPath).load_contents(null);
+            const desktopText = new TextDecoder('utf-8').decode(desktopBytes);
+            assert(desktopText.includes(`Exec=${wrapperPath}`), `Desktop entry Exec must point to ${wrapperPath}`);
+            assert(desktopText.includes('StartupWMClass=local.nomon.Manager'), 'Desktop entry must declare StartupWMClass=local.nomon.Manager');
+            assert(!desktopText.includes('@EXEC@'), 'Desktop entry must not leave @EXEC@ placeholder');
+
+            // Reject invalid options
+            const badArgRes = await execCommand([
+                GLib.build_filenamev([ROOT_DIR, 'scripts', 'install-manager-app.sh']),
+                '--invalid',
+            ]);
+            assertEqual(badArgRes.ok, false, 'install-manager-app.sh must reject unknown flags');
+
+            // Uninstall via Makefile target
+            const uninstallRes = await execCommand([
+                '/usr/bin/env',
+                `XDG_DATA_HOME=${xdgDataHome}`,
+                `NOMON_BIN_DIR=${binDir}`,
+                `NOMON_LOCALE_DIR=${localeDir}`,
+                'make',
+                '-C',
+                ROOT_DIR,
+                '--no-print-directory',
+                'uninstall-manager-app',
+            ]);
+            assertEqual(uninstallRes.ok, true, `make uninstall-manager-app failed: ${uninstallRes.stderr}`);
+            assertEqual(Gio.File.new_for_path(wrapperPath).query_exists(null), false, 'Uninstall must remove nomon-manager wrapper');
+            assertEqual(Gio.File.new_for_path(desktopPath).query_exists(null), false, 'Uninstall must remove local.nomon.Manager.desktop');
+            assertEqual(Gio.File.new_for_path(iconPath).query_exists(null), false, 'Uninstall must remove local.nomon.Manager.svg icon');
+            assertEqual(Gio.File.new_for_path(frMoPath).query_exists(null), false, 'Uninstall must remove nomon-manager.mo catalog');
+        } finally {
+            removeDirRecursive(tmpBase);
         }
     });
 });

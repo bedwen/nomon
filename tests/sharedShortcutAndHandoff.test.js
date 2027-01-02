@@ -54,9 +54,17 @@ import {
     classifyExtensionDependencyInfo,
 } from '../shared/extensionDependencyLogic.js';
 import {
+    SHELL_EXTENSIONS_BUS,
+    SHELL_EXTENSIONS_IFACE,
+    SHELL_EXTENSIONS_PATH,
     enableShellExtensionAsync,
     queryExtensionDependencyStatus,
 } from '../shared/prefsBridge.js';
+import {
+    SHELL_BUS_NAME,
+    SHELL_INTERFACE,
+    SHELL_OBJECT_PATH,
+} from '../tools/manager/services/shellDbusService.js';
 import {DbusTriggerService} from '../extensions/file/services/dbusTriggerService.js';
 import {formatNomonFileHandoffNotice} from '../extensions/clip/logic/clipClassifier.js';
 import {buildExtensionSettingsPage} from '../tools/manager/ui/settings/index.js';
@@ -437,13 +445,27 @@ describe('Shelf Live Nomon Island Dependency Status Banner', () => {
         assertEqual(unavailable.revealed, false);
     });
 
-    test('queryExtensionDependencyStatus and enableShellExtensionAsync handle D-Bus replies and errors cleanly', async () => {
+    test('queryExtensionDependencyStatus and enableShellExtensionAsync target org.gnome.Shell matching shellDbusService and handle replies cleanly', async () => {
+        assertEqual(SHELL_EXTENSIONS_BUS, 'org.gnome.Shell', 'prefsBridge must target org.gnome.Shell bus');
+        assertEqual(SHELL_EXTENSIONS_BUS, SHELL_BUS_NAME, 'prefsBridge bus must match shellDbusService.js');
+        assertEqual(SHELL_EXTENSIONS_PATH, SHELL_OBJECT_PATH, 'prefsBridge object path must match shellDbusService.js');
+        assertEqual(SHELL_EXTENSIONS_IFACE, SHELL_INTERFACE, 'prefsBridge interface must match shellDbusService.js');
+
+        const queryCalls = [];
         const disabledStatus = await queryExtensionDependencyStatus('island@nomon.local', {
-            dbusCallFn: async () => ({
-                recursiveUnpack: () => [{uuid: 'island@nomon.local', state: EXTENSION_STATES.DISABLED}],
-            }),
+            dbusCallFn: async (bus, path, iface, method, opts) => {
+                queryCalls.push({bus, path, iface, method, opts});
+                return {
+                    recursiveUnpack: () => [{uuid: 'island@nomon.local', state: EXTENSION_STATES.DISABLED}],
+                };
+            },
         });
         assertEqual(disabledStatus, DEPENDENCY_STATUS.DISABLED);
+        assertEqual(queryCalls.length, 1);
+        assertEqual(queryCalls[0].bus, 'org.gnome.Shell');
+        assertEqual(queryCalls[0].path, '/org/gnome/Shell');
+        assertEqual(queryCalls[0].iface, 'org.gnome.Shell.Extensions');
+        assertEqual(queryCalls[0].method, 'GetExtensionInfo');
 
         const unavailableStatus = await queryExtensionDependencyStatus('island@nomon.local', {
             dbusCallFn: async () => {
@@ -452,10 +474,19 @@ describe('Shelf Live Nomon Island Dependency Status Banner', () => {
         });
         assertEqual(unavailableStatus, DEPENDENCY_STATUS.UNAVAILABLE);
 
+        const enableCalls = [];
         const enabledOk = await enableShellExtensionAsync('island@nomon.local', {
-            dbusCallFn: async () => ({deepUnpack: () => [true]}),
+            dbusCallFn: async (bus, path, iface, method, opts) => {
+                enableCalls.push({bus, path, iface, method, opts});
+                return {deepUnpack: () => [true]};
+            },
         });
         assertEqual(enabledOk, true);
+        assertEqual(enableCalls.length, 1);
+        assertEqual(enableCalls[0].bus, 'org.gnome.Shell');
+        assertEqual(enableCalls[0].path, '/org/gnome/Shell');
+        assertEqual(enableCalls[0].iface, 'org.gnome.Shell.Extensions');
+        assertEqual(enableCalls[0].method, 'EnableExtension');
 
         const enabledFail = await enableShellExtensionAsync('island@nomon.local', {
             dbusCallFn: async () => {

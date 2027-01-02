@@ -559,4 +559,216 @@ describe('Standalone Release Zip Installer / Updater (scripts/install.sh)', () =
             removeDirRecursive(tmpBase);
         }
     });
+
+    test('installs nomon-manager.tar.gz atomically with SHA-256 verification, writes wrapper, supports --no-manager and --dry-run, and warns on older releases', async () => {
+        const tmpBase = GLib.dir_make_tmp('nomon-rel-manager-XXXXXX');
+        const releaseDir = GLib.build_filenamev([tmpBase, 'release']);
+        const oldReleaseDir = GLib.build_filenamev([tmpBase, 'old-release']);
+        const installDir = GLib.build_filenamev([tmpBase, 'extensions']);
+        const xdgDataHome = GLib.build_filenamev([tmpBase, 'xdg data']);
+        const binDir = GLib.build_filenamev([tmpBase, 'local bin']);
+        const isolatedTmp = GLib.build_filenamev([tmpBase, 'tmp']);
+        const mockBin = GLib.build_filenamev([tmpBase, 'mock-gnome-extensions']);
+        const logFile = GLib.build_filenamev([tmpBase, 'install.log']);
+        try {
+            GLib.mkdir_with_parents(isolatedTmp, 0o700);
+            await createReleaseFixture(releaseDir, ['island']);
+            await createReleaseFixture(oldReleaseDir, ['island']);
+            createMockGnomeExtensions(mockBin, logFile);
+
+            // Create a valid nomon-manager.tar.gz matching release-zips.yml layout
+            const stageDir = GLib.build_filenamev([tmpBase, 'tar-src']);
+            GLib.mkdir_with_parents(GLib.build_filenamev([stageDir, 'tools', 'manager']), 0o700);
+            GLib.mkdir_with_parents(GLib.build_filenamev([stageDir, 'shared']), 0o700);
+            GLib.mkdir_with_parents(GLib.build_filenamev([stageDir, 'assets', 'icons', 'hicolor', 'scalable', 'apps']), 0o700);
+            writeTextFile(GLib.build_filenamev([stageDir, 'tools', 'manager.js']), 'export const VERSION = "v2";\n');
+            writeTextFile(GLib.build_filenamev([stageDir, 'tools', 'manager', 'mod.js']), 'export const OK = true;\n');
+            writeTextFile(GLib.build_filenamev([stageDir, 'shared', 'async.js']), 'export const ASYNC = true;\n');
+            writeTextFile(
+                GLib.build_filenamev([stageDir, 'assets', 'local.nomon.Manager.desktop.in']),
+                '[Desktop Entry]\nName=Nomon Manager\nExec=@EXEC@\n'
+            );
+            writeTextFile(
+                GLib.build_filenamev([stageDir, 'assets', 'icons', 'hicolor', 'scalable', 'apps', 'local.nomon.Manager.svg']),
+                '<svg/>\n'
+            );
+
+            const managerTar = GLib.build_filenamev([releaseDir, 'nomon-manager.tar.gz']);
+            const tarRes = await execCommand([
+                'tar', '-C', stageDir, '-czf', managerTar,
+                'tools/manager.js', 'tools/manager', 'shared', 'assets',
+            ]);
+            assertEqual(tarRes.ok, true, `Failed to build manager tarball: ${tarRes.stderr}`);
+
+            const shaRes = await execCommand(['sha256sum', managerTar]);
+            assertEqual(shaRes.ok, true, `sha256sum failed: ${shaRes.stderr}`);
+            const managerHash = shaRes.stdout.trim().split(/\s+/)[0];
+            const sumsPath = GLib.build_filenamev([releaseDir, 'SHA256SUMS.txt']);
+            writeTextFile(sumsPath, `${readTextFile(sumsPath)}${managerHash}  nomon-manager.tar.gz\n`);
+
+            const baseEnv = {
+                NOMON_RELEASE_DIR: releaseDir,
+                NOMON_INSTALL_DIR: installDir,
+                NOMON_GNOME_EXTENSIONS_BIN: mockBin,
+                XDG_DATA_HOME: xdgDataHome,
+                NOMON_BIN_DIR: binDir,
+                TMPDIR: isolatedTmp,
+            };
+
+            // 1. --dry-run reflects nomon-manager.tar.gz when enabled and reflects --no-manager when skipped
+            const dryWithMgr = await runInstallSh(baseEnv, '--ext', 'island', '--tag', 'v2.0.0', '--dry-run');
+            assertEqual(dryWithMgr.ok, true, `--dry-run failed: ${dryWithMgr.stderr}`);
+            assert(dryWithMgr.stdout.includes('nomon-manager.tar.gz'), `Expected nomon-manager.tar.gz in dry-run output:\n${dryWithMgr.stdout}`);
+            assertEqual(Gio.File.new_for_path(GLib.build_filenamev([xdgDataHome, 'nomon'])).query_exists(null), false);
+
+            const dryNoMgr = await runInstallSh(baseEnv, '--ext', 'island', '--tag', 'v2.0.0', '--no-manager', '--dry-run');
+            assertEqual(dryNoMgr.ok, true, `--dry-run --no-manager failed: ${dryNoMgr.stderr}`);
+            assert(dryNoMgr.stdout.includes('skipped (--no-manager)'), `Expected --no-manager note in dry-run output:\n${dryNoMgr.stdout}`);
+
+            // 2. --no-manager skips unpacking and wrapper creation
+            const noMgrRes = await runInstallSh(baseEnv, '--ext', 'island', '--tag', 'v2.0.0', '--no-manager');
+            assertEqual(noMgrRes.ok, true, `--no-manager install failed: ${noMgrRes.stderr}`);
+            assertEqual(Gio.File.new_for_path(GLib.build_filenamev([xdgDataHome, 'nomon'])).query_exists(null), false);
+            assertEqual(Gio.File.new_for_path(GLib.build_filenamev([binDir, 'nomon-manager'])).query_exists(null), false);
+
+            // 3. Pre-populate an older Manager directory and verify atomic replacement leaves no stale files
+            const oldManagerDir = GLib.build_filenamev([xdgDataHome, 'nomon']);
+            GLib.mkdir_with_parents(oldManagerDir, 0o700);
+            writeTextFile(GLib.build_filenamev([oldManagerDir, 'stale-old-file.txt']), 'stale\n');
+
+            const fullRes = await runInstallSh(baseEnv, '--ext', 'island', '--tag', 'v2.0.0');
+            assertEqual(fullRes.ok, true, `install with manager failed: ${fullRes.stderr}\n${fullRes.stdout}`);
+            assertEqual(
+                readTextFile(GLib.build_filenamev([oldManagerDir, 'tools', 'manager.js'])).trim(),
+                'export const VERSION = "v2";'
+            );
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([oldManagerDir, 'stale-old-file.txt'])).query_exists(null),
+                false,
+                'Atomic replacement must replace prior directory cleanly'
+            );
+            const wrapperPath = GLib.build_filenamev([binDir, 'nomon-manager']);
+            assertEqual(Gio.File.new_for_path(wrapperPath).query_exists(null), true, 'Expected nomon-manager wrapper');
+            const wrapperContent = readTextFile(wrapperPath);
+            assert(wrapperContent.includes('exec gjs -m ') && wrapperContent.includes('tools/manager.js') && wrapperContent.includes('"$@"'));
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([xdgDataHome, 'applications', 'local.nomon.Manager.desktop'])).query_exists(null),
+                true,
+                'Expected local.nomon.Manager.desktop to be written when template is present'
+            );
+            assertDeepEqual(
+                listDirNames(xdgDataHome).filter(n => n.startsWith('.nomon-manager-')),
+                [],
+                'No leftover staging or backup directories should remain after atomic swap'
+            );
+            assertDeepEqual(listDirNames(isolatedTmp), [], 'Temp directory must be cleaned up');
+
+            // 4. Older release omitting nomon-manager.tar.gz warns and exits 0 (including standalone without lib/common.sh)
+            const standalonePath = GLib.build_filenamev([tmpBase, 'standalone-install.sh']);
+            writeTextFile(standalonePath, readTextFile(INSTALL_SH));
+            Gio.File.new_for_path(standalonePath).set_attribute_uint32('unix::mode', 0o755, Gio.FileQueryInfoFlags.NONE, null);
+
+            const oldRelRes = await execCommand([
+                '/usr/bin/env',
+                `NOMON_RELEASE_DIR=${oldReleaseDir}`,
+                `NOMON_INSTALL_DIR=${installDir}`,
+                `NOMON_GNOME_EXTENSIONS_BIN=${mockBin}`,
+                `XDG_DATA_HOME=${xdgDataHome}`,
+                `NOMON_BIN_DIR=${binDir}`,
+                `TMPDIR=${isolatedTmp}`,
+                standalonePath,
+                '--ext',
+                'island',
+                '--tag',
+                'v1.0.0',
+            ]);
+            assertEqual(oldRelRes.ok, true, `Older release without manager archive must succeed: ${oldRelRes.stderr}`);
+            assert(
+                oldRelRes.stderr.includes('does not include nomon-manager.tar.gz'),
+                `Expected warning on stderr for older release, got:\n${oldRelRes.stderr}`
+            );
+        } finally {
+            removeDirRecursive(tmpBase);
+        }
+    });
+
+    test('rejects tampered nomon-manager.tar.gz and unsafe tarballs (path traversal, absolute paths, symlinks)', async () => {
+        const tmpBase = GLib.dir_make_tmp('nomon-rel-mgr-sec-XXXXXX');
+        const installDir = GLib.build_filenamev([tmpBase, 'extensions']);
+        const xdgDataHome = GLib.build_filenamev([tmpBase, 'xdg-data']);
+        const binDir = GLib.build_filenamev([tmpBase, 'bin']);
+        const isolatedTmp = GLib.build_filenamev([tmpBase, 'tmp']);
+        const mockBin = GLib.build_filenamev([tmpBase, 'mock-gnome-extensions']);
+        const logFile = GLib.build_filenamev([tmpBase, 'install.log']);
+        try {
+            GLib.mkdir_with_parents(isolatedTmp, 0o700);
+            createMockGnomeExtensions(mockBin, logFile);
+
+            const buildTarCase = async (caseName, pythonSnippet, tamperAfterSum = false) => {
+                const relDir = GLib.build_filenamev([tmpBase, `rel-${caseName}`]);
+                await createReleaseFixture(relDir, ['island']);
+                const tarPath = GLib.build_filenamev([relDir, 'nomon-manager.tar.gz']);
+                const pyRes = await execCommand(['python3', '-I', '-c', pythonSnippet, tarPath]);
+                assertEqual(pyRes.ok, true, `Failed creating ${caseName} tar fixture: ${pyRes.stderr}`);
+                const shaRes = await execCommand(['sha256sum', tarPath]);
+                assertEqual(shaRes.ok, true);
+                const hash = shaRes.stdout.trim().split(/\s+/)[0];
+                const sumsPath = GLib.build_filenamev([relDir, 'SHA256SUMS.txt']);
+                writeTextFile(sumsPath, `${readTextFile(sumsPath)}${hash}  nomon-manager.tar.gz\n`);
+                if (tamperAfterSum)
+                    writeTextFile(tarPath, 'tampered-tar-bytes\n');
+                return runInstallSh({
+                    NOMON_RELEASE_DIR: relDir,
+                    NOMON_INSTALL_DIR: installDir,
+                    NOMON_GNOME_EXTENSIONS_BIN: mockBin,
+                    XDG_DATA_HOME: xdgDataHome,
+                    NOMON_BIN_DIR: binDir,
+                    TMPDIR: isolatedTmp,
+                }, '--ext', 'island', '--tag', 'v2.0.0');
+            };
+
+            const pyHelper = `
+import io, sys, tarfile
+with tarfile.open(sys.argv[1], "w:gz") as tf:
+    data = b"export const M = 1;\\n"
+    info = tarfile.TarInfo("tools/manager.js")
+    info.size = len(data)
+    tf.addfile(info, io.BytesIO(data))
+`;
+            const badShaRes = await buildTarCase('badsha', pyHelper, true);
+            assertEqual(badShaRes.ok, false, 'Tampered nomon-manager.tar.gz must fail SHA-256 verification');
+            assert(badShaRes.stderr.includes('SHA-256 checksum verification failed'));
+
+            const traversalRes = await buildTarCase('traversal', pyHelper + `
+    bad = tarfile.TarInfo("../escape.txt")
+    bad.size = 4
+    tf.addfile(bad, io.BytesIO(b"evil"))
+`);
+            assertEqual(traversalRes.ok, false, 'Tarball with .. traversal must be rejected');
+            assert(traversalRes.stderr.includes('unsafe path'));
+
+            const absPathRes = await buildTarCase('abspath', pyHelper + `
+    bad = tarfile.TarInfo("/tmp/nomon-abs-escape.txt")
+    bad.size = 4
+    tf.addfile(bad, io.BytesIO(b"evil"))
+`);
+            assertEqual(absPathRes.ok, false, 'Tarball with absolute path must be rejected');
+            assert(absPathRes.stderr.includes('unsafe path'));
+
+            const symlinkRes = await buildTarCase('symlink', pyHelper + `
+    bad = tarfile.TarInfo("tools/link")
+    bad.type = tarfile.SYMTYPE
+    bad.linkname = "/etc/passwd"
+    tf.addfile(bad)
+`);
+            assertEqual(symlinkRes.ok, false, 'Tarball with symlink entry must be rejected');
+            assert(symlinkRes.stderr.includes('unsafe entry type'));
+
+            assertEqual(Gio.File.new_for_path(GLib.build_filenamev([xdgDataHome, 'nomon'])).query_exists(null), false);
+            assertEqual(Gio.File.new_for_path(GLib.build_filenamev([binDir, 'nomon-manager'])).query_exists(null), false);
+            assertDeepEqual(listDirNames(isolatedTmp), [], 'Temp directory must be cleaned up on rejection');
+        } finally {
+            removeDirRecursive(tmpBase);
+        }
+    });
 });
