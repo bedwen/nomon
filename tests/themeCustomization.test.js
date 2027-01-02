@@ -19,7 +19,7 @@ import {
     resolveThemeState,
 } from '../shared/designTokens.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
-import {boostCssSpecificity, buildExtensionThemeOverrideCss} from '../shared/shellThemeCssLogic.js';
+import {ISLAND_SEMANTIC_ROLES, boostCssSpecificity, buildExtensionThemeOverrideCss} from '../shared/shellThemeCssLogic.js';
 import {
     SHARED_COORDINATOR_SYMBOL,
     SharedStylesheetCoordinator,
@@ -365,8 +365,7 @@ describe('shared/shellThemeCssLogic.js - Scoped St CSS override generation', () 
             systemTheme: {dark: false, highContrast: false},
             themeConfig: DEFAULT_THEME_CONFIG,
         });
-        assertEqual(buildExtensionThemeOverrideCss('island', lightTheme), '');
-        for (const slug of ['clip', 'focus', 'file', 'inset', 'touchpad'])
+        for (const slug of ALL_SLUGS)
             assertScopedBalancedCss(buildExtensionThemeOverrideCss(slug, lightTheme), slug);
 
         const lightInsetCss = buildExtensionThemeOverrideCss('inset', lightTheme);
@@ -390,10 +389,47 @@ describe('shared/shellThemeCssLogic.js - Scoped St CSS override generation', () 
             systemTheme: {dark: false, highContrast: true},
             themeConfig: DEFAULT_THEME_CONFIG,
         });
-        for (const slug of ['clip', 'focus', 'file', 'inset', 'touchpad']) {
+        for (const slug of ALL_SLUGS) {
             const css = buildExtensionThemeOverrideCss(slug, hcTheme);
             assertScopedBalancedCss(css, slug);
             assert(css.includes('2px'), `${slug} HC CSS must strengthen borders to 2px`);
+        }
+
+        // Verify .nomon-island-rec-btn stays in semanticDangerButtons (never neutral surfaceControl)
+        assert(
+            !ISLAND_SEMANTIC_ROLES.controlsNeutral.includes('.nomon-island-rec-btn') &&
+                !ISLAND_SEMANTIC_ROLES.controlsNeutralHover.includes('.nomon-island-rec-btn'),
+            '.nomon-island-rec-btn must not be classified as a neutral control'
+        );
+        assert(
+            ISLAND_SEMANTIC_ROLES.semanticDangerButtons.includes('.nomon-island-rec-btn'),
+            '.nomon-island-rec-btn must belong to semanticDangerButtons'
+        );
+        assert(
+            !ISLAND_SEMANTIC_ROLES.textPrimary.includes('.nomon-island-rec-icon') &&
+                !ISLAND_SEMANTIC_ROLES.textPrimary.includes('.nomon-island-rec-label'),
+            '.nomon-island-rec-icon and .nomon-island-rec-label must not inherit textPrimary'
+        );
+        for (const [label, theme] of [['custom', customTheme], ['light', lightTheme], ['hc', hcTheme]]) {
+            const css = buildExtensionThemeOverrideCss('island', theme);
+            const expectedDangerInk = pickContrastingInk(hexToRgb(theme.colors.semanticDanger));
+            const recBtnRule = css.match(/\.nomon-island-rec-btn(?:\.nomon-island-rec-btn){3}\s*\{([^}]*)\}/);
+            assert(Boolean(recBtnRule), `Island ${label} CSS must include a dedicated .nomon-island-rec-btn rule`);
+            assert(
+                recBtnRule[1].includes(`background-color: ${theme.colors.semanticDanger};`) &&
+                    recBtnRule[1].includes(`color: ${expectedDangerInk};`),
+                `Island ${label} CSS must style .nomon-island-rec-btn with semanticDanger and contrasting ink`
+            );
+            const recChildRule = css.match(/\.nomon-island-rec-icon(?:\.nomon-island-rec-icon){3},\s*\.nomon-island-rec-label(?:\.nomon-island-rec-label){3}\s*\{([^}]*)\}/);
+            assert(
+                Boolean(recChildRule) && recChildRule[1].includes(`color: ${expectedDangerInk};`),
+                `Island ${label} CSS must style .nomon-island-rec-icon and .nomon-island-rec-label with contrasting danger ink`
+            );
+            const neutralBlock = css.match(/\.nomon-island-workspace-badge(?:\.nomon-island-workspace-badge){3}[^{]*\{([^}]*)\}/);
+            assert(
+                Boolean(neutralBlock) && !neutralBlock[0].includes('.nomon-island-rec-btn'),
+                `Island ${label} CSS must not include .nomon-island-rec-btn in the neutral surfaceControl block`
+            );
         }
     });
 
@@ -1329,11 +1365,10 @@ describe('Theme integration across Manager, Focus, and Shell extensions', () => 
         );
     });
 
-    test('buildExtensionThemeOverrideCss covers every color-bearing .nomon-island-* class in extensions/island/stylesheet.css', async () => {
+    test('buildExtensionThemeOverrideCss covers every color-bearing .nomon-island-* class in extensions/island/stylesheet.css across light, HC, and custom themes', async () => {
         const stylesheet = await readTextFile('extensions/island/stylesheet.css');
         const stripped = stylesheet.replace(/\/\*[\s\S]*?\*\//g, '');
         const colorPropRe = /(?:^|;|\s)(?:color|background-color|background|border-color|border|border-top-color|border-bottom-color|border-left-color|border-right-color|border-top|border-bottom|border-left|border-right|box-shadow|-barlevel-background-color|-barlevel-active-background-color|-barlevel-border-color|-barlevel-active-border-color|caret-color|selected-color|selection-background-color)\s*:\s*([^;]+)/gi;
-        const colorValRe = /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i;
         const containerModifiers = new Set([
             '.nomon-island-theme-light',
             '.nomon-island-theme-high-contrast',
@@ -1346,16 +1381,8 @@ describe('Theme integration across Manager, Focus, and Shell extensions', () => 
         let match;
         while ((match = ruleRe.exec(stripped)) !== null) {
             const [, selectorBlock, body] = match;
-            let hasColor = false;
             colorPropRe.lastIndex = 0;
-            let propMatch;
-            while ((propMatch = colorPropRe.exec(body)) !== null) {
-                if (colorValRe.test(propMatch[1])) {
-                    hasColor = true;
-                    break;
-                }
-            }
-            if (!hasColor)
+            if (!colorPropRe.test(body))
                 continue;
             const classes = selectorBlock.match(/\.nomon-island-[A-Za-z0-9_-]+/g) ?? [];
             for (const cls of classes) {
@@ -1375,15 +1402,49 @@ describe('Theme integration across Manager, Focus, and Shell extensions', () => 
                 accentActiveControls: true,
             },
         });
-        const islandCss = buildExtensionThemeOverrideCss('island', customTheme);
-        assertScopedBalancedCss(islandCss, 'island');
+        const lightTheme = resolveEffectiveTheme({
+            systemTheme: {dark: false, highContrast: false},
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
+        const hcDarkTheme = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: true},
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
+        const hcLightTheme = resolveEffectiveTheme({
+            systemTheme: {dark: false, highContrast: true},
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
 
-        const coveredClasses = new Set(islandCss.match(/\.nomon-island-[A-Za-z0-9_-]+/g) ?? []);
-        const missing = [...colorBearingClasses].filter(cls => !coveredClasses.has(cls)).sort();
-        assertDeepEqual(
-            missing,
-            [],
-            `Uncovered color-bearing .nomon-island-* classes in buildIslandOverrideCss: ${missing.join(', ')}`
+        for (const [label, theme] of [
+            ['custom', customTheme],
+            ['light', lightTheme],
+            ['hc-dark', hcDarkTheme],
+            ['hc-light', hcLightTheme],
+        ]) {
+            const css = buildExtensionThemeOverrideCss('island', theme);
+            assertScopedBalancedCss(css, 'island');
+            const coveredClasses = new Set(css.match(/\.nomon-island-[A-Za-z0-9_-]+/g) ?? []);
+            const missing = [...colorBearingClasses].filter(cls => !coveredClasses.has(cls)).sort();
+            assertDeepEqual(
+                missing,
+                [],
+                `Uncovered color-bearing .nomon-island-* classes in ${label} buildIslandOverrideCss: ${missing.join(', ')}`
+            );
+        }
+
+        const islandCss = buildExtensionThemeOverrideCss('island', customTheme);
+
+        // Verify ShelfDropOverlay uses canonical ISLAND_THEME_CLASSES constants exclusively
+        const dropOverlaySrc = await readTextFile('extensions/island/ui/shelfDropOverlay.js');
+        assert(
+            dropOverlaySrc.includes('ISLAND_THEME_CLASSES.LIGHT') &&
+                dropOverlaySrc.includes('ISLAND_THEME_CLASSES.HIGH_CONTRAST'),
+            'shelfDropOverlay.js must apply canonical ISLAND_THEME_CLASSES constants'
+        );
+        assert(
+            !dropOverlaySrc.includes('nomon-island-light') &&
+                !dropOverlaySrc.includes('nomon-island-high-contrast'),
+            'shelfDropOverlay.js must not reference non-canonical nomon-island-light or nomon-island-high-contrast classes'
         );
 
         // Verify active audio device icon & checkmark use inkOnActive while inactive rows use inkPrimary / focusAccent

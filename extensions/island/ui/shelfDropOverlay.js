@@ -46,6 +46,7 @@ import {
     formatSlotTextPreview,
     SHELF_PREVIEW_KINDS,
 } from '../logic/shelfPreviewLogic.js';
+import {ISLAND_THEME_CLASSES} from '../logic/themeLogic.js';
 import {getScaleFactor, isActorAlive} from './viewUtils.js';
 
 const DRAWER_ANIM_MS = 160;
@@ -228,13 +229,13 @@ export class ShelfDropOverlay {
     setThemeState(themeState) {
         this._themeClasses = [];
         if (themeState?.isLight)
-            this._themeClasses.push('nomon-island-light');
+            this._themeClasses.push(ISLAND_THEME_CLASSES.LIGHT);
         if (themeState?.isHighContrast)
-            this._themeClasses.push('nomon-island-high-contrast');
+            this._themeClasses.push(ISLAND_THEME_CLASSES.HIGH_CONTRAST);
 
         if (isActorAlive(this._drawer)) {
-            this._drawer.remove_style_class_name('nomon-island-light');
-            this._drawer.remove_style_class_name('nomon-island-high-contrast');
+            this._drawer.remove_style_class_name(ISLAND_THEME_CLASSES.LIGHT);
+            this._drawer.remove_style_class_name(ISLAND_THEME_CLASSES.HIGH_CONTRAST);
             for (const cls of this._themeClasses)
                 this._drawer.add_style_class_name(cls);
         }
