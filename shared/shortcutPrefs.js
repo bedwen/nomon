@@ -14,6 +14,7 @@
 import Adw from 'gi://Adw?version=1';
 import Gdk from 'gi://Gdk?version=4.0';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {ResourceTracker} from './lifecycle.js';
@@ -34,11 +35,13 @@ export const SYSTEM_SHORTCUT_SCHEMAS = Object.freeze([
 
 export const NOMON_EXTENSION_SHORTCUT_SCHEMAS = Object.freeze([
     Object.freeze({
+        uuid: 'island@nomon.local',
         schemaId: 'org.gnome.shell.extensions.nomon-island',
         source: 'Nomon Island',
         keys: ['toggle-island-shortcut', 'toggle-shelf-shortcut'],
     }),
     Object.freeze({
+        uuid: 'inset@nomon.local',
         schemaId: 'org.gnome.shell.extensions.nomon-inset',
         source: 'Nomon Inset',
         keys: [
@@ -83,26 +86,31 @@ export const NOMON_EXTENSION_SHORTCUT_SCHEMAS = Object.freeze([
         ],
     }),
     Object.freeze({
+        uuid: 'clip@nomon.local',
         schemaId: 'org.gnome.shell.extensions.nomon-clip',
         source: 'Nomon Clip',
         keys: ['toggle-clip-shortcut'],
     }),
     Object.freeze({
+        uuid: 'file@nomon.local',
         schemaId: 'org.gnome.shell.extensions.nomon-file',
         source: 'Nomon File',
         keys: ['toggle-file-shortcut'],
     }),
     Object.freeze({
+        uuid: 'focus@nomon.local',
         schemaId: 'org.gnome.shell.extensions.nomon-focus',
         source: 'Nomon Focus',
         keys: ['toggle-focus-shortcut'],
     }),
     Object.freeze({
+        uuid: 'touchpad@nomon.local',
         schemaId: 'org.gnome.shell.extensions.nomon-touchpad',
         source: 'Nomon Touchpad',
         keys: ['toggle-touchpad-shortcut'],
     }),
     Object.freeze({
+        uuid: 'command@nomon.local',
         schemaId: 'org.gnome.shell.extensions.nomon-command',
         source: 'Nomon Command',
         keys: ['toggle-command-shortcut'],
@@ -138,13 +146,126 @@ function safeReadStrv(settings, key) {
 }
 
 /**
+ * Returns the default GNOME Shell user extensions installation directory.
+ *
+ * @returns {string}
+ */
+function getDefaultInstallBase() {
+    return GLib.build_filenamev([
+        GLib.get_user_data_dir(),
+        'gnome-shell',
+        'extensions',
+    ]);
+}
+
+/**
+ * Extracts the extension directory slug from an extension schema entry.
+ *
+ * @param {{uuid?: string, slug?: string}} entry
+ * @returns {string}
+ */
+function getExtensionSlug(entry) {
+    if (typeof entry?.slug === 'string' && entry.slug.trim())
+        return entry.slug.trim();
+    if (typeof entry?.uuid === 'string' && entry.uuid.includes('@'))
+        return entry.uuid.split('@')[0].trim();
+    return '';
+}
+
+/**
+ * Loads a compiled GSettings schema from a local extension `schemas/` directory.
+ *
+ * @param {string} schemaId
+ * @param {string} schemaDir
+ * @param {Gio.SettingsSchemaSource|null} [parentSource=null]
+ * @returns {Gio.SettingsSchema|null}
+ */
+function loadLocalExtensionSchemaFromDir(schemaId, schemaDir, parentSource = null) {
+    if (typeof schemaId !== 'string' || !schemaId.trim() ||
+        typeof schemaDir !== 'string' || !schemaDir.trim())
+        return null;
+
+    try {
+        const safeParent = parentSource instanceof Gio.SettingsSchemaSource
+            ? parentSource
+            : null;
+        const dirSource = Gio.SettingsSchemaSource.new_from_directory(
+            schemaDir,
+            safeParent,
+            false
+        );
+        return dirSource?.lookup(schemaId.trim(), false) ?? null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Resolves a sibling Nomon extension schema from the primary schema source,
+ * falling back to the installed extension directory and optional repository
+ * extensions directory.
+ *
+ * @param {{uuid?: string, slug?: string, schemaId: string}} entry
+ * @param {object} options
+ * @returns {Gio.SettingsSchema|null}
+ */
+function resolveExtensionSchema(entry, {
+    source,
+    hasSourceLookup,
+    parentSource,
+    installBase,
+    repoExtensionsDir,
+    loadSchemaFromDir,
+}) {
+    if (hasSourceLookup) {
+        try {
+            const schema = source.lookup(entry.schemaId, true);
+            if (schema)
+                return schema;
+        } catch {
+            // Fall through to per-extension schema directories
+        }
+    }
+
+    if (typeof loadSchemaFromDir !== 'function')
+        return null;
+
+    const candidateDirs = [];
+    if (typeof installBase === 'string' && installBase.trim() &&
+        typeof entry.uuid === 'string' && entry.uuid.trim()) {
+        candidateDirs.push(GLib.build_filenamev([installBase.trim(), entry.uuid.trim(), 'schemas']));
+    }
+
+    const slug = getExtensionSlug(entry);
+    if (typeof repoExtensionsDir === 'string' && repoExtensionsDir.trim() && slug) {
+        candidateDirs.push(GLib.build_filenamev([repoExtensionsDir.trim(), slug, 'schemas']));
+    }
+
+    for (const schemaDir of candidateDirs) {
+        try {
+            const schema = loadSchemaFromDir(entry.schemaId, schemaDir, parentSource);
+            if (schema)
+                return schema;
+        } catch {
+            // Skip missing or uncompiled extension schema directories
+        }
+    }
+
+    return null;
+}
+
+/**
  * Collects external shortcut bindings from installed GNOME system schemas and
  * sibling Nomon extension schemas (including `nomon-touchpad`).
  *
  * @param {object} [options]
  * @param {string|null} [options.excludeSchemaId=null]
+ * @param {string|null} [options.excludeKey=null]
  * @param {Gio.SettingsSchemaSource|null} [options.schemaSource=null]
  * @param {(schema: Gio.SettingsSchema) => Gio.Settings} [options.createSettings]
+ * @param {string|null} [options.installBase]
+ * @param {string|null} [options.repoExtensionsDir=null]
+ * @param {(schemaId: string, schemaDir: string, parentSource: Gio.SettingsSchemaSource|null) => Gio.SettingsSchema|null} [options.loadSchemaFromDir]
  * @returns {Array<{source: string, label: string, accelerators: string[]}>}
  */
 export function collectExternalShortcutBindings({
@@ -152,59 +273,66 @@ export function collectExternalShortcutBindings({
     excludeKey = null,
     schemaSource = null,
     createSettings = schema => new Gio.Settings({settings_schema: schema}),
+    installBase = getDefaultInstallBase(),
+    repoExtensionsDir = null,
+    loadSchemaFromDir = loadLocalExtensionSchemaFromDir,
 } = {}) {
-    const source = schemaSource || Gio.SettingsSchemaSource.get_default?.();
-    if (!source || typeof source.lookup !== 'function')
-        return [];
+    const source = schemaSource || Gio.SettingsSchemaSource.get_default?.() || null;
+    const hasSourceLookup = Boolean(source && typeof source.lookup === 'function');
+    const parentSource = source instanceof Gio.SettingsSchemaSource ? source : null;
 
     const collected = [];
 
-    for (const entry of SYSTEM_SHORTCUT_SCHEMAS) {
-        if (entry.schemaId === excludeSchemaId && !excludeKey)
-            continue;
-        let schema;
-        try {
-            schema = source.lookup(entry.schemaId, true);
-        } catch {
-            schema = null;
-        }
-        if (!schema)
-            continue;
-
-        let settings;
-        try {
-            settings = createSettings(schema);
-        } catch {
-            continue;
-        }
-
-        const keys = typeof schema.list_keys === 'function' ? schema.list_keys() : [];
-        for (const key of keys) {
-            if (entry.schemaId === excludeSchemaId && key === excludeKey)
+    if (hasSourceLookup) {
+        for (const entry of SYSTEM_SHORTCUT_SCHEMAS) {
+            if (entry.schemaId === excludeSchemaId && !excludeKey)
                 continue;
+            let schema;
             try {
-                const schemaKey = schema.get_key?.(key);
-                const typeStr = schemaKey?.get_value_type?.()?.dup_string?.();
-                if (typeStr && typeStr !== 'as')
-                    continue;
+                schema = source.lookup(entry.schemaId, true);
             } catch {
-                // Fall back to safeReadStrv
+                schema = null;
             }
-            const accels = safeReadStrv(settings, key);
-            if (accels.length > 0)
-                collected.push({source: entry.source, label: key, accelerators: accels});
+            if (!schema)
+                continue;
+
+            let settings;
+            try {
+                settings = createSettings(schema);
+            } catch {
+                continue;
+            }
+
+            const keys = typeof schema.list_keys === 'function' ? schema.list_keys() : [];
+            for (const key of keys) {
+                if (entry.schemaId === excludeSchemaId && key === excludeKey)
+                    continue;
+                try {
+                    const schemaKey = schema.get_key?.(key);
+                    const typeStr = schemaKey?.get_value_type?.()?.dup_string?.();
+                    if (typeStr && typeStr !== 'as')
+                        continue;
+                } catch {
+                    // Fall back to safeReadStrv
+                }
+                const accels = safeReadStrv(settings, key);
+                if (accels.length > 0)
+                    collected.push({source: entry.source, label: key, accelerators: accels});
+            }
         }
     }
 
     for (const entry of NOMON_EXTENSION_SHORTCUT_SCHEMAS) {
         if (entry.schemaId === excludeSchemaId && !excludeKey)
             continue;
-        let schema;
-        try {
-            schema = source.lookup(entry.schemaId, true);
-        } catch {
-            schema = null;
-        }
+        const schema = resolveExtensionSchema(entry, {
+            source,
+            hasSourceLookup,
+            parentSource,
+            installBase,
+            repoExtensionsDir,
+            loadSchemaFromDir,
+        });
         if (!schema)
             continue;
 
