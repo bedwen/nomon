@@ -1163,6 +1163,10 @@ function buildInsetOverrideCss(resolvedTheme) {
     const previewBg = accentAlpha(c, isHc ? 0.30 : 0.22);
     const swapBg = accentAlpha(c, isHc ? 0.36 : 0.28);
     const previewBorder = accentAlpha(c, isHc ? 1.0 : 0.88);
+    const focusBorderColor = accentAlpha(c, isHc ? 1.0 : (isLight ? 0.88 : 0.72));
+    const focusBorderShadow = isHc
+        ? 'none'
+        : `0 0 8px 0 ${accentAlpha(c, isLight ? 0.18 : 0.24)}, inset 0 0 0 1px ${c.borderSubtle}`;
     const labelBg = c.surfaceMenu;
     const zoneTileBg = rgbaString(
         hexToRgb(c.surfaceBase),
@@ -1199,8 +1203,8 @@ function buildInsetOverrideCss(resolvedTheme) {
 
 .nomon-inset-focus-border {
     border-width: ${borderWidth};
-    border-color: ${accentAlpha(c, isHc ? 1.0 : 0.72)};
-    box-shadow: 0 0 8px 0 ${accentAlpha(c, isHc ? 0.36 : 0.24)}, inset 0 0 0 1px ${c.borderSubtle};
+    border-color: ${focusBorderColor};
+    box-shadow: ${focusBorderShadow};
 }
 `;
 }

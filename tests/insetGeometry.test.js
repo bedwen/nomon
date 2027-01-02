@@ -1408,17 +1408,40 @@ describe('focusBorderLogic: eligibility, normalization, HiDPI geometry, and wiri
         assertEqual(rgbToHex(NaN, 16, 255), '#0010ff');
     });
 
-    test('computeFocusBorderGeometry scales border width for HiDPI and computes outer frame rect', () => {
+    test('computeFocusBorderGeometry scales border width for HiDPI and computes separate logical cssBorderWidth', () => {
         const frame = {x: 100, y: 80, width: 900, height: 600};
 
+        // 1x display (and Wayland scale-monitor-framebuffer 1:1 mode)
         assertDeepEqual(computeFocusBorderGeometry(frame, 2, 1), {
             rect: {x: 98, y: 78, width: 904, height: 604},
             borderWidth: 2,
+            cssBorderWidth: 2,
         });
 
+        // Uniform 2x HiDPI: outer rect expands by 6 stage px, St CSS stays logical 3px
         assertDeepEqual(computeFocusBorderGeometry(frame, 3, 2), {
             rect: {x: 94, y: 74, width: 912, height: 612},
             borderWidth: 6,
+            cssBorderWidth: 3,
+        });
+
+        // Mixed DPI: 1x monitor on 2x stage divides by stage scale so physical width stays 2px
+        assertDeepEqual(computeFocusBorderGeometry(frame, 2, 1, 2), {
+            rect: {x: 98, y: 78, width: 904, height: 604},
+            borderWidth: 2,
+            cssBorderWidth: 1,
+        });
+
+        // Mixed DPI 1px border on 2x or 3x stage never drops below 1px CSS width
+        assertDeepEqual(computeFocusBorderGeometry(frame, 1, 1, 2), {
+            rect: {x: 99, y: 79, width: 902, height: 602},
+            borderWidth: 1,
+            cssBorderWidth: 1,
+        });
+        assertDeepEqual(computeFocusBorderGeometry(frame, 1, 1, 3), {
+            rect: {x: 99, y: 79, width: 902, height: 602},
+            borderWidth: 1,
+            cssBorderWidth: 1,
         });
 
         // Out-of-range width and negative multi-monitor coordinates
@@ -1427,6 +1450,7 @@ describe('focusBorderLogic: eligibility, normalization, HiDPI geometry, and wiri
             {
                 rect: {x: -1908, y: -48, width: 1216, height: 816},
                 borderWidth: 8,
+                cssBorderWidth: 8,
             }
         );
 
@@ -1437,7 +1461,7 @@ describe('focusBorderLogic: eligibility, normalization, HiDPI geometry, and wiri
         assertEqual(computeFocusBorderGeometry({x: NaN, y: 0, width: 400, height: 400}, 2, 1), null);
     });
 
-    test('computeFocusBorderState combines eligibility, geometry, and color normalization', () => {
+    test('computeFocusBorderState combines eligibility, geometry, logical cssBorderWidth, and color normalization', () => {
         const state = computeFocusBorderState(
             normalWindow,
             {x: 20, y: 40, width: 800, height: 600},
@@ -1449,13 +1473,37 @@ describe('focusBorderLogic: eligibility, normalization, HiDPI geometry, and wiri
                 borderWidth: 3,
                 borderColor: '#F6D32D',
                 scaleFactor: 2,
+                stageScaleFactor: 2,
             }
         );
 
         assertDeepEqual(state, {
             rect: {x: 14, y: 34, width: 812, height: 612},
             borderWidth: 6,
+            cssBorderWidth: 3,
             borderColor: '#f6d32d',
+        });
+
+        const mixedDpiState = computeFocusBorderState(
+            normalWindow,
+            {x: 20, y: 40, width: 800, height: 600},
+            {
+                enabled: true,
+                autoTileOnly: true,
+                autoTileEnabled: true,
+                overviewVisible: false,
+                borderWidth: 2,
+                borderColor: '#78aeed',
+                scaleFactor: 1,
+                stageScaleFactor: 2,
+            }
+        );
+
+        assertDeepEqual(mixedDpiState, {
+            rect: {x: 18, y: 38, width: 804, height: 604},
+            borderWidth: 2,
+            cssBorderWidth: 1,
+            borderColor: '#78aeed',
         });
 
         // Hidden when auto-tile is off and auto-tile-only is true
@@ -1506,6 +1554,8 @@ describe('focusBorderLogic: eligibility, normalization, HiDPI geometry, and wiri
             'hiding',
             'active-workspace-changed',
             'monitors-changed',
+            'notify::scale-factor',
+            'setThemeState',
         ])
             assert(serviceSrc.includes(sig), `focusBorderService.js must track ${sig}`);
 
@@ -1532,6 +1582,10 @@ describe('focusBorderLogic: eligibility, normalization, HiDPI geometry, and wiri
         assert(extSrc.includes('FocusBorderOverlay'), 'extension.js must wire FocusBorderOverlay');
         assert(extSrc.includes('FocusBorderService'), 'extension.js must wire FocusBorderService');
         assert(extSrc.includes('FOCUS_BORDER_SETTING_KEYS'), 'extension.js must watch focus border settings');
+        assert(
+            extSrc.includes('onThemeChanged:') && extSrc.includes('setThemeState('),
+            'extension.js must forward ShellThemeService onThemeChanged updates to FocusBorderService'
+        );
         assert(prefsSrc.includes("title: 'Focus Border'"), 'prefs.js must include Focus Border preferences group');
     });
 
@@ -1812,7 +1866,229 @@ describe('focusBorderLogic: eligibility, normalization, HiDPI geometry, and wiri
         assert(tiledStyle.includes('border-color: rgba(120, 174, 237, 0.72);'));
         assert(tiledStyle.includes(`border-radius: ${TILED_FOCUS_BORDER_RADIUS}px;`));
         assert(tiledStyle.includes('box-shadow: 0 0 8px 0 rgba(120, 174, 237, 0.24)'));
+        assert(tiledStyle.includes('inset 0 0 0 1px rgba(255, 255, 255, 0.10)'));
         assert(!tiledStyle.includes('#78aeed'), 'Inline style must use soft translucent rgba instead of flat hex');
+
+        const lightStyle = buildFocusBorderStyle({
+            borderWidth: 2,
+            borderColor: '#1c71d8',
+            cornerRadius: FLOATING_FOCUS_BORDER_RADIUS,
+            dark: false,
+            highContrast: false,
+        });
+        assert(lightStyle.includes('border-width: 2px;'));
+        assert(lightStyle.includes('border-color: rgba(28, 113, 216, 0.88);'));
+        assert(lightStyle.includes('box-shadow: 0 0 8px 0 rgba(28, 113, 216, 0.18), inset 0 0 0 1px rgba(0, 0, 0, 0.12);'));
+        assert(!lightStyle.includes('rgba(255, 255, 255'), 'Light theme focus border must use dark inner highlight instead of white');
+
+        const hcDarkStyle = buildFocusBorderStyle({
+            borderWidth: 3,
+            borderColor: '#99c1f1',
+            cornerRadius: TILED_FOCUS_BORDER_RADIUS,
+            dark: true,
+            highContrast: true,
+        });
+        assertEqual(
+            hcDarkStyle,
+            `border-width: 3px; border-color: rgba(153, 193, 241, 1); border-radius: ${TILED_FOCUS_BORDER_RADIUS}px; box-shadow: none;`
+        );
+
+        const hcLightStyle = buildFocusBorderStyle({
+            borderWidth: 2,
+            borderColor: '#0b4ea2',
+            cornerRadius: FLOATING_FOCUS_BORDER_RADIUS,
+            dark: false,
+            highContrast: true,
+        });
+        assertEqual(
+            hcLightStyle,
+            `border-width: 2px; border-color: rgba(11, 78, 162, 1); border-radius: ${FLOATING_FOCUS_BORDER_RADIUS}px; box-shadow: none;`
+        );
+    });
+
+    test('FocusBorderService tracks notify::scale-factor, handles disposed themeContext, propagates theme state, and FocusBorderOverlay uses cssBorderWidth', async () => {
+        const [{ResourceTracker}, {FocusBorderService}, {FocusBorderOverlay}] = await Promise.all([
+            import('../shared/lifecycle.js'),
+            import('../extensions/inset/services/focusBorderService.js'),
+            import('../extensions/inset/ui/focusBorderOverlay.js'),
+        ]);
+
+        const createEmitter = () => {
+            const handlers = new Map();
+            let nextId = 1;
+            return {
+                connect(signal, cb) {
+                    const id = nextId++;
+                    handlers.set(id, {signal, cb});
+                    return id;
+                },
+                disconnect(id) {
+                    handlers.delete(id);
+                },
+                emit(signal, ...args) {
+                    for (const entry of [...handlers.values()]) {
+                        if (entry.signal === signal)
+                            entry.cb(this, ...args);
+                    }
+                },
+                countFor(signal) {
+                    let n = 0;
+                    for (const entry of handlers.values()) {
+                        if (entry.signal === signal)
+                            n += 1;
+                    }
+                    return n;
+                },
+            };
+        };
+
+        const tracker = new ResourceTracker();
+        let monitorScale = 2;
+        const themeContext = {
+            ...createEmitter(),
+            scale_factor: 2,
+        };
+        const win = {
+            ...createEmitter(),
+            minimized: false,
+            fullscreen: false,
+            get_window_type: () => 0,
+            is_on_all_workspaces: () => true,
+            get_monitor: () => 0,
+            get_frame_rect: () => ({x: 100, y: 80, width: 900, height: 600}),
+        };
+        const display = {
+            ...createEmitter(),
+            get_focus_window: () => win,
+        };
+        const layoutManager = {
+            ...createEmitter(),
+            monitors: [{get geometry_scale() { return monitorScale; }}],
+        };
+        const settings = {
+            settings_schema: {has_key: () => true},
+            get_boolean: key => key === 'focus-border-enabled',
+            get_int: () => 3,
+            get_string: () => '#78aeed',
+        };
+        const emissions = [];
+
+        const service = new FocusBorderService(tracker, settings, {
+            display,
+            workspaceManager: null,
+            layoutManager,
+            overview: {...createEmitter(), visible: false},
+            normalWindowType: 0,
+            themeContext,
+            themeState: {dark: true, highContrast: false},
+            onFocusBorderChange: state => emissions.push(state),
+        });
+
+        assertEqual(themeContext.countFor('notify::scale-factor'), 1);
+        assertEqual(emissions.length, 1);
+        assertDeepEqual(emissions[0].rect, {x: 94, y: 74, width: 912, height: 612});
+        assertEqual(emissions[0].borderWidth, 6);
+        assertEqual(emissions[0].cssBorderWidth, 3);
+        assertEqual(emissions[0].dark, true);
+        assertEqual(emissions[0].highContrast, false);
+
+        // Mixed DPI: window moves onto a 1x monitor while stage scale remains 2
+        monitorScale = 1;
+        service.sync();
+        assertDeepEqual(emissions[emissions.length - 1].rect, {x: 97, y: 77, width: 906, height: 606});
+        assertEqual(emissions[emissions.length - 1].borderWidth, 3);
+        assertEqual(emissions[emissions.length - 1].cssBorderWidth, 2);
+
+        // Live notify::scale-factor change to 1x resyncs immediately
+        themeContext.scale_factor = 1;
+        themeContext.emit('notify::scale-factor');
+        assertDeepEqual(emissions[emissions.length - 1].rect, {x: 97, y: 77, width: 906, height: 606});
+        assertEqual(emissions[emissions.length - 1].borderWidth, 3);
+        assertEqual(emissions[emissions.length - 1].cssBorderWidth, 3);
+
+        // Live theme update via setThemeState triggers immediate resync with new flags
+        service.setThemeState({dark: false, highContrast: false});
+        assertEqual(emissions[emissions.length - 1].dark, false);
+        assertEqual(emissions[emissions.length - 1].highContrast, false);
+
+        service.setThemeState({dark: false, highContrast: true});
+        assertEqual(emissions[emissions.length - 1].dark, false);
+        assertEqual(emissions[emissions.length - 1].highContrast, true);
+
+        // Verify FocusBorderOverlay uses cssBorderWidth and invalidates styleKey on theme changes
+        const styleCalls = [];
+        const mockActor = {
+            visible: false,
+            opacity: 0,
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            get_parent: () => windowGroup,
+            set_position(x, y) { this.x = x; this.y = y; },
+            set_size(w, h) { this.width = w; this.height = h; },
+            set_style(s) { styleCalls.push(s); },
+            add_style_class_name() {},
+            remove_style_class_name() {},
+            remove_transition() {},
+            remove_all_transitions() {},
+            destroy() {},
+        };
+        const windowGroup = {
+            add_child() {},
+            remove_child() {},
+            set_child_above_sibling() {},
+        };
+        const overlay = new FocusBorderOverlay(tracker, {
+            windowGroup,
+            animationsEnabled: () => false,
+            createActor: () => mockActor,
+        });
+
+        overlay.show(emissions[0]); // 2x HiDPI dark: borderWidth=6, cssBorderWidth=3
+        assertEqual(styleCalls.length, 1);
+        assert(styleCalls[0].includes('border-width: 3px;'), 'Overlay must use logical cssBorderWidth instead of pre-scaled borderWidth');
+        assert(styleCalls[0].includes('rgba(255, 255, 255, 0.10)'), 'Dark state must use dark focus border style');
+
+        // Identical state does not re-invoke set_style
+        overlay.show(emissions[0]);
+        assertEqual(styleCalls.length, 1);
+
+        // Switching to Light theme invalidates styleKey and applies light inline style
+        overlay.show({...emissions[0], dark: false, highContrast: false});
+        assertEqual(styleCalls.length, 2);
+        assert(styleCalls[1].includes('rgba(0, 0, 0, 0.12)'), 'Light state must update inline style');
+
+        // Switching to High-Contrast invalidates styleKey and disables glow
+        overlay.show({...emissions[0], dark: false, highContrast: true});
+        assertEqual(styleCalls.length, 3);
+        assert(styleCalls[2].includes('box-shadow: none;'), 'High-Contrast state must remove glow');
+        assert(styleCalls[2].includes('rgba(120, 174, 237, 1)'), 'High-Contrast state must use opaque stroke');
+
+        tracker.dispose();
+        assertEqual(themeContext.countFor('notify::scale-factor'), 0, 'notify::scale-factor must disconnect on dispose');
+
+        // Unavailable or disposed themeContext safely falls back to scale 1
+        const tracker2 = new ResourceTracker();
+        const disposedCtx = {
+            get scale_factor() {
+                throw new Error('disposed');
+            },
+        };
+        const fallbackEmissions = [];
+        new FocusBorderService(tracker2, settings, {
+            display,
+            workspaceManager: null,
+            layoutManager: null,
+            overview: null,
+            normalWindowType: 0,
+            themeContext: disposedCtx,
+            onFocusBorderChange: state => fallbackEmissions.push(state),
+        });
+        assertEqual(fallbackEmissions.length, 1);
+        assertEqual(fallbackEmissions[0].borderWidth, 3);
+        assertEqual(fallbackEmissions[0].cssBorderWidth, 3);
+        tracker2.dispose();
     });
 
     test('FocusBorderOverlay attaches to global.window_group below shell chrome and stacks above focused MetaWindowActor', async () => {

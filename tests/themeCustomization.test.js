@@ -374,6 +374,15 @@ describe('shared/shellThemeCssLogic.js - Scoped St CSS override generation', () 
             /nomon-inset-zone-tile[^{]*\{\s*background-color:\s*rgba\(/.test(lightInsetCss),
             'Light inset override CSS must use translucent rgba() for inactive zone tiles'
         );
+        const lightFocusBorderRule = lightInsetCss.match(
+            /\.nomon-inset-focus-border(?:\.nomon-inset-focus-border){3}\s*\{([^}]*)\}/
+        );
+        assert(
+            Boolean(lightFocusBorderRule) &&
+                lightFocusBorderRule[1].includes('0.88)') &&
+                lightFocusBorderRule[1].includes(`inset 0 0 0 1px ${lightTheme.colors.borderSubtle}`),
+            'Light inset override CSS must define .nomon-inset-focus-border with higher stroke opacity and dark inner highlight'
+        );
 
         const lightTouchpadCss = buildExtensionThemeOverrideCss('touchpad', lightTheme);
         assert(
@@ -395,6 +404,17 @@ describe('shared/shellThemeCssLogic.js - Scoped St CSS override generation', () 
             assertScopedBalancedCss(css, slug);
             assert(css.includes('2px'), `${slug} HC CSS must strengthen borders to 2px`);
         }
+        const hcInsetCss = buildExtensionThemeOverrideCss('inset', hcTheme);
+        const hcFocusBorderRule = hcInsetCss.match(
+            /\.nomon-inset-focus-border(?:\.nomon-inset-focus-border){3}\s*\{([^}]*)\}/
+        );
+        assert(
+            Boolean(hcFocusBorderRule) &&
+                hcFocusBorderRule[1].includes('border-width: 3px;') &&
+                hcFocusBorderRule[1].includes(', 1);') &&
+                hcFocusBorderRule[1].includes('box-shadow: none;'),
+            'High-Contrast inset override CSS must define .nomon-inset-focus-border with opaque stroke and no glow'
+        );
 
         // Verify .nomon-island-rec-btn stays in semanticDangerButtons (never neutral surfaceControl)
         assert(

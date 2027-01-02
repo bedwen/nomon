@@ -192,8 +192,9 @@ export class FocusBorderOverlay {
         if (!actor || isObjectDisposed(actor))
             return;
 
-        const borderWidth = Number.isFinite(state.borderWidth) && state.borderWidth >= 1
-            ? Math.round(state.borderWidth)
+        const rawCssBorderWidth = state.cssBorderWidth ?? state.borderWidth;
+        const cssBorderWidth = Number.isFinite(rawCssBorderWidth) && rawCssBorderWidth >= 1
+            ? Math.round(rawCssBorderWidth)
             : DEFAULT_FOCUS_BORDER_WIDTH;
         const borderColor = normalizeFocusBorderColor(
             state.borderColor ?? DEFAULT_FOCUS_BORDER_COLOR
@@ -205,6 +206,8 @@ export class FocusBorderOverlay {
                 isTiled,
                 isMaximized: Boolean(state.isMaximized),
             });
+        const dark = state.dark !== false;
+        const highContrast = Boolean(state.highContrast);
 
         if (isTiled !== this._lastTiled) {
             this._lastTiled = isTiled;
@@ -214,10 +217,16 @@ export class FocusBorderOverlay {
                 actor.remove_style_class_name?.('nomon-inset-focus-border-tiled');
         }
 
-        const styleKey = `${borderWidth}:${borderColor}:${cornerRadius}`;
+        const styleKey = `${cssBorderWidth}:${borderColor}:${cornerRadius}:${dark ? 'd' : 'l'}:${highContrast ? 'hc' : 'std'}`;
         if (styleKey !== this._lastStyleKey) {
             this._lastStyleKey = styleKey;
-            actor.set_style(buildFocusBorderStyle({borderWidth, borderColor, cornerRadius}));
+            actor.set_style(buildFocusBorderStyle({
+                borderWidth: cssBorderWidth,
+                borderColor,
+                cornerRadius,
+                dark,
+                highContrast,
+            }));
         }
 
         const nextRect = {

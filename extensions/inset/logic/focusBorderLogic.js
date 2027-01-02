@@ -21,6 +21,9 @@ export const MAXIMIZED_FOCUS_BORDER_RADIUS = 0;
 
 export const FOCUS_BORDER_STROKE_ALPHA = 0.72;
 export const FOCUS_BORDER_GLOW_ALPHA = 0.24;
+export const FOCUS_BORDER_LIGHT_STROKE_ALPHA = 0.88;
+export const FOCUS_BORDER_LIGHT_GLOW_ALPHA = 0.18;
+export const FOCUS_BORDER_HIGH_CONTRAST_STROKE_ALPHA = 1;
 
 const MIN_SCALE_FACTOR = 1;
 const MAX_SCALE_FACTOR = 4;
@@ -112,14 +115,16 @@ export function resolveFocusBorderCornerRadius({
 }
 
 /**
- * Builds the inline St CSS style string for the focus border widget with a
- * soft translucent accent border, subtle outer glow, inner highlight, and
- * adaptive corner radius.
+ * Builds the inline St CSS style string for the focus border widget, adapting
+ * stroke opacity, glow, and inner highlight to Dark, Light, and High-Contrast
+ * system themes while preserving adaptive corner radii.
  */
 export function buildFocusBorderStyle({
     borderWidth = DEFAULT_FOCUS_BORDER_WIDTH,
     borderColor = DEFAULT_FOCUS_BORDER_COLOR,
     cornerRadius = FLOATING_FOCUS_BORDER_RADIUS,
+    dark = true,
+    highContrast = false,
 } = {}) {
     const safeWidth = Number.isFinite(borderWidth) && borderWidth >= 1
         ? Math.round(borderWidth)
@@ -127,6 +132,20 @@ export function buildFocusBorderStyle({
     const safeRadius = Number.isFinite(cornerRadius) && cornerRadius >= 0
         ? Math.round(cornerRadius)
         : FLOATING_FOCUS_BORDER_RADIUS;
+    const isHighContrast = Boolean(highContrast);
+    const isLight = !isHighContrast && dark === false;
+
+    if (isHighContrast) {
+        const strokeColor = hexToRgba(borderColor, FOCUS_BORDER_HIGH_CONTRAST_STROKE_ALPHA);
+        return `border-width: ${safeWidth}px; border-color: ${strokeColor}; border-radius: ${safeRadius}px; box-shadow: none;`;
+    }
+
+    if (isLight) {
+        const strokeColor = hexToRgba(borderColor, FOCUS_BORDER_LIGHT_STROKE_ALPHA);
+        const glowColor = hexToRgba(borderColor, FOCUS_BORDER_LIGHT_GLOW_ALPHA);
+        return `border-width: ${safeWidth}px; border-color: ${strokeColor}; border-radius: ${safeRadius}px; box-shadow: 0 0 8px 0 ${glowColor}, inset 0 0 0 1px rgba(0, 0, 0, 0.12);`;
+    }
+
     const strokeColor = hexToRgba(borderColor, FOCUS_BORDER_STROKE_ALPHA);
     const glowColor = hexToRgba(borderColor, FOCUS_BORDER_GLOW_ALPHA);
 
@@ -172,12 +191,15 @@ export function isFocusBorderEligible(windowInfo, {
 
 /**
  * Computes HiDPI-scaled outer border geometry around a window's frameRect.
- * Returns null if frameRect is invalid or non-positive.
+ * Returns both the stage-space outer expansion (`borderWidth`) and the logical
+ * St CSS thickness (`cssBorderWidth`) so StThemeNode does not double-scale
+ * borders on 2x or mixed-DPI displays. Returns null if frameRect is invalid.
  */
 export function computeFocusBorderGeometry(
     frameRect,
     borderWidth = DEFAULT_FOCUS_BORDER_WIDTH,
-    scaleFactor = 1
+    scaleFactor = 1,
+    stageScaleFactor = undefined
 ) {
     if (!frameRect || typeof frameRect !== 'object')
         return null;
@@ -194,8 +216,12 @@ export function computeFocusBorderGeometry(
         return null;
 
     const safeScale = sanitizeScaleFactor(scaleFactor);
+    const safeStageScale = stageScaleFactor === undefined || stageScaleFactor === null
+        ? safeScale
+        : sanitizeScaleFactor(stageScaleFactor);
     const clampedWidth = clampFocusBorderWidth(borderWidth);
     const scaledBorderWidth = Math.max(1, Math.round(clampedWidth * safeScale));
+    const cssBorderWidth = Math.max(1, Math.round(scaledBorderWidth / safeStageScale));
 
     const baseX = Math.round(x);
     const baseY = Math.round(y);
@@ -210,11 +236,13 @@ export function computeFocusBorderGeometry(
             height: baseHeight + scaledBorderWidth * 2,
         },
         borderWidth: scaledBorderWidth,
+        cssBorderWidth,
     };
 }
 
 /**
- * Computes the complete focus border overlay state ({ rect, borderWidth, borderColor })
+ * Computes the complete focus border overlay state
+ * ({ rect, borderWidth, cssBorderWidth, borderColor })
  * or null when the border should be hidden.
  */
 export function computeFocusBorderState(windowInfo, frameRect, {
@@ -226,6 +254,7 @@ export function computeFocusBorderState(windowInfo, frameRect, {
     borderWidth = DEFAULT_FOCUS_BORDER_WIDTH,
     borderColor = DEFAULT_FOCUS_BORDER_COLOR,
     scaleFactor = 1,
+    stageScaleFactor = undefined,
 } = {}) {
     if (!isFocusBorderEligible(windowInfo, {
         enabled,
@@ -236,13 +265,19 @@ export function computeFocusBorderState(windowInfo, frameRect, {
     }))
         return null;
 
-    const geometry = computeFocusBorderGeometry(frameRect, borderWidth, scaleFactor);
+    const geometry = computeFocusBorderGeometry(
+        frameRect,
+        borderWidth,
+        scaleFactor,
+        stageScaleFactor
+    );
     if (!geometry)
         return null;
 
     return {
         rect: geometry.rect,
         borderWidth: geometry.borderWidth,
+        cssBorderWidth: geometry.cssBorderWidth,
         borderColor: normalizeFocusBorderColor(borderColor),
     };
 }
