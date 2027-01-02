@@ -435,7 +435,12 @@ export default class NomonShelfExtension extends Extension {
     }
 
     disable() {
-        this._manager?.clearUnpinnedOnLogout?.().catch?.(() => {});
+        const isScreenLocked = Boolean(
+            Main.sessionMode?.isLocked ||
+            Main.sessionMode?.currentMode === 'unlock-dialog'
+        );
+        if (!isScreenLocked)
+            this._manager?.clearUnpinnedOnLogout?.().catch?.(() => {});
         this._tracker?.dispose();
         this._tracker = null;
         this._dbus = null;

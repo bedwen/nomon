@@ -485,6 +485,83 @@ export function resolveClearOnLogoutItems(currentItems, {clearOnLogout = false} 
     return clearShelfItems(items, {keepPinned: true});
 }
 
+const MAX_SESSION_TOKEN_LENGTH = 512;
+
+/**
+ * Normalizes a single environment value for safe inclusion in a session token.
+ * Strips control characters and collapses outer whitespace.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+function sanitizeSessionEnvValue(value) {
+    if (typeof value !== 'string')
+        return '';
+    // eslint-disable-next-line no-control-regex
+    return value.replace(/[\u0000-\u001F\u007F]/g, '').trim();
+}
+
+/**
+ * Builds a deterministic token identifying the current desktop login session.
+ * Prioritizes `XDG_SESSION_ID` and falls back to sanitized session environment
+ * identifiers when `XDG_SESSION_ID` is unavailable.
+ *
+ * @param {object} [env={}] Environment snapshot (e.g. from `GLib.getenv`).
+ * @returns {string} Non-empty session token string.
+ */
+export function buildSessionToken(env = {}) {
+    const source = env && typeof env === 'object' ? env : {};
+    const xdgSessionId = sanitizeSessionEnvValue(source.XDG_SESSION_ID);
+    if (xdgSessionId)
+        return `xdg-session:${xdgSessionId}`.slice(0, MAX_SESSION_TOKEN_LENGTH);
+
+    const fallbackEntries = [
+        ['dbus', sanitizeSessionEnvValue(source.DBUS_SESSION_BUS_ADDRESS)],
+        ['wayland', sanitizeSessionEnvValue(source.WAYLAND_DISPLAY)],
+        ['display', sanitizeSessionEnvValue(source.DISPLAY)],
+        ['runtime', sanitizeSessionEnvValue(source.XDG_RUNTIME_DIR)],
+        ['user', sanitizeSessionEnvValue(source.USER) || sanitizeSessionEnvValue(source.LOGNAME)],
+    ].filter(([, value]) => value.length > 0);
+
+    if (fallbackEntries.length === 0)
+        return 'fallback:default';
+
+    const joined = fallbackEntries.map(([key, value]) => `${key}=${value}`).join('|');
+    return `fallback:${joined}`.slice(0, MAX_SESSION_TOKEN_LENGTH);
+}
+
+/**
+ * Decides whether `_hydrateAsync()` should clear unpinned items for
+ * `clear-on-logout` by comparing the persisted runtime session marker against
+ * the active desktop session token.
+ *
+ * Returns `false` when `clearOnLogout` is disabled or when the stored marker
+ * matches the current session (e.g. screen lock/unlock within the same login).
+ * Returns `true` when `clearOnLogout` is enabled and the marker is missing,
+ * blank, or belongs to a different login session.
+ *
+ * @param {object} [options]
+ * @param {boolean} [options.clearOnLogout=false]
+ * @param {string|null} [options.storedSessionToken=null]
+ * @param {string|null} [options.currentSessionToken=null]
+ * @returns {boolean}
+ */
+export function shouldClearOnLogoutHydrate({
+    clearOnLogout = false,
+    storedSessionToken = null,
+    currentSessionToken = null,
+} = {}) {
+    if (!clearOnLogout)
+        return false;
+
+    const stored = sanitizeSessionEnvValue(storedSessionToken);
+    const current = sanitizeSessionEnvValue(currentSessionToken);
+    if (!stored || !current)
+        return true;
+
+    return stored !== current;
+}
+
 /**
  * Serializes shelf items to versioned JSON for owner-only local persistence.
  *

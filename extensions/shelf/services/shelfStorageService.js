@@ -26,21 +26,32 @@ Gio._promisify(Gio.File.prototype, 'load_contents_async', 'load_contents_finish'
 
 const OWNER_DIR_MODE = 0o700;
 const MAX_STATE_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_SESSION_MARKER_BYTES = 1024;
 const IMAGE_DELETE_CONCURRENCY = 4;
 
 export class ShelfStorageService {
     /**
      * @param {object} [options]
      * @param {string|null} [options.baseDir=null] Optional storage root override.
+     * @param {string|null} [options.runtimeDir=null] Optional runtime directory override for session marker isolation.
      * @param {Function|null} [options.deleteFileNoFollowAsync=null] Optional delete helper override for testing.
      */
-    constructor({baseDir = null, deleteFileNoFollowAsync = null} = {}) {
+    constructor({baseDir = null, runtimeDir = null, deleteFileNoFollowAsync = null} = {}) {
         const dataDir = GLib.get_user_data_dir();
         this._baseDir = typeof baseDir === 'string' && baseDir
             ? baseDir
             : GLib.build_filenamev([dataDir, 'nomon-shelf']);
         this._imagesDir = GLib.build_filenamev([this._baseDir, 'images']);
         this._statePath = GLib.build_filenamev([this._baseDir, 'items.json']);
+        const resolvedRuntimeRoot = runtimeDir !== null && runtimeDir !== undefined
+            ? (typeof runtimeDir === 'string' ? runtimeDir.trim() : '')
+            : (GLib.get_user_runtime_dir() ?? '');
+        this._runtimeDir = resolvedRuntimeRoot
+            ? GLib.build_filenamev([resolvedRuntimeRoot, 'nomon-shelf'])
+            : null;
+        this._sessionMarkerPath = this._runtimeDir
+            ? GLib.build_filenamev([this._runtimeDir, 'session-marker'])
+            : null;
         this._deleteFileNoFollowOverride = typeof deleteFileNoFollowAsync === 'function'
             ? deleteFileNoFollowAsync
             : null;
@@ -56,6 +67,10 @@ export class ShelfStorageService {
 
     get statePath() {
         return this._statePath;
+    }
+
+    get sessionMarkerPath() {
+        return this._sessionMarkerPath;
     }
 
     async _ensureDirs(cancellable = null) {
@@ -183,6 +198,74 @@ export class ShelfStorageService {
             await file.delete_async(GLib.PRIORITY_DEFAULT, cancellable);
         } catch {
             // File already absent or cancelled
+        }
+    }
+
+    /**
+     * Reads the current runtime session marker asynchronously without following
+     * symbolic links. Returns `null` when missing, empty, or unreadable.
+     *
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<string|null>}
+     */
+    async readSessionMarker(cancellable = null) {
+        if (!this._sessionMarkerPath)
+            return null;
+        try {
+            const {readTextFile} = await ensureAsyncHelpers();
+            const raw = await readTextFile(this._sessionMarkerPath, cancellable, {
+                maxBytes: MAX_SESSION_MARKER_BYTES,
+                noFollowSymlinks: true,
+            });
+            const trimmed = typeof raw === 'string' ? raw.trim() : '';
+            return trimmed || null;
+        } catch {
+            return null;
+        }
+    }
+
+    /**
+     * Writes the runtime session marker atomically with owner-only (`0600`)
+     * permissions inside an owner-only (`0700`) runtime directory.
+     *
+     * @param {string} token
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<boolean>}
+     */
+    async writeSessionMarker(token, cancellable = null) {
+        if (!this._sessionMarkerPath || !this._runtimeDir)
+            return false;
+        const normalized = typeof token === 'string' ? token.trim() : '';
+        if (!normalized)
+            return false;
+        try {
+            const {ensureDirectoryAsync, writeTextFile} = await ensureAsyncHelpers();
+            await ensureDirectoryAsync(this._runtimeDir, cancellable, OWNER_DIR_MODE);
+            await writeTextFile(this._sessionMarkerPath, `${normalized}\n`, cancellable, {
+                privateOnly: true,
+            });
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * Deletes the runtime session marker asynchronously without following
+     * symbolic links. Never throws on missing or inaccessible paths.
+     *
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<boolean>}
+     */
+    async deleteSessionMarker(cancellable = null) {
+        if (!this._sessionMarkerPath)
+            return false;
+        try {
+            const {deleteFileNoFollowAsync} = await ensureAsyncHelpers();
+            const deleteFileFn = this._deleteFileNoFollowOverride ?? deleteFileNoFollowAsync;
+            return await deleteFileFn(this._sessionMarkerPath, cancellable);
+        } catch {
+            return false;
         }
     }
 
