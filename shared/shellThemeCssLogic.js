@@ -11,7 +11,7 @@
  * Zero gi://, resource:///, ui/, or services/ imports.
  */
 
-import {hexToRgb, rgbaString} from './themeLogic.js';
+import {hexToRgb, mixRgb, pickContrastingInk, rgbToHex, rgbaString} from './themeLogic.js';
 
 const SPECIFICITY_REPEAT = 4;
 
@@ -123,6 +123,14 @@ export const ISLAND_SEMANTIC_ROLES = Object.freeze({
         '.nomon-island-activity-pill',
         '.nomon-island-shelf-status',
     ]),
+    transparentSurfaces: Object.freeze([
+        '.nomon-island-dot',
+        '.nomon-island-dot-paused',
+        '.nomon-island-media-raise-btn',
+        '.nomon-island-media-controls',
+        '.nomon-island-capsule-icon-bin',
+        '.nomon-island-shelf-drop-strip',
+    ]),
     dividers: Object.freeze([
         '.nomon-island-unified-divider',
         '.nomon-island-quick-divider',
@@ -189,8 +197,9 @@ export const ISLAND_SEMANTIC_ROLES = Object.freeze({
         '.nomon-island-editor-picker-icon',
         '.nomon-island-editor-picker-label',
         '.nomon-island-editor-selected-label',
-        '.nomon-island-rec-icon',
-        '.nomon-island-rec-label',
+    ]),
+    inheritedText: Object.freeze([
+        '.nomon-island-audio-device-label',
     ]),
     textSecondary: Object.freeze([
         '.nomon-island-workspace-pill',
@@ -262,7 +271,6 @@ export const ISLAND_SEMANTIC_ROLES = Object.freeze({
         '.nomon-island-editor-picker-item',
         '.nomon-island-editor-remove-btn',
         '.nomon-island-editor-reset-btn',
-        '.nomon-island-rec-btn',
         '.nomon-island-media-raisable',
         '.nomon-island-keep-awake-badge',
     ]),
@@ -300,7 +308,6 @@ export const ISLAND_SEMANTIC_ROLES = Object.freeze({
         '.nomon-island-editor-remove-btn',
         '.nomon-island-editor-reset-btn',
         '.nomon-island-salah-setup-btn',
-        '.nomon-island-rec-btn',
         '.nomon-island-media-raisable',
     ]),
     controlsDisabled: Object.freeze([
@@ -408,6 +415,13 @@ export const ISLAND_SEMANTIC_ROLES = Object.freeze({
         '.nomon-island-shelf-drop-slot-rejected',
         '.nomon-island-activity-pill-error',
     ]),
+    semanticDangerButtons: Object.freeze([
+        '.nomon-island-rec-btn',
+    ]),
+    semanticDangerButtonChildren: Object.freeze([
+        '.nomon-island-rec-icon',
+        '.nomon-island-rec-label',
+    ]),
     semanticDangerDots: Object.freeze([
         '.nomon-island-micro-status-recording',
     ]),
@@ -468,7 +482,7 @@ function formatCssRule(selectors, declarations) {
 }
 
 function buildIslandOverrideCss(resolvedTheme) {
-    if (!resolvedTheme?.hasCustomColors)
+    if (resolvedTheme.dark && !resolvedTheme.highContrast && !resolvedTheme.hasCustomColors)
         return '';
 
     const c = resolvedTheme.colors;
@@ -481,9 +495,12 @@ function buildIslandOverrideCss(resolvedTheme) {
     const accentBorder = accentAlpha(c, isLight ? 0.55 : 0.65);
     const warningTint = rgbaString(hexToRgb(c.semanticWarning), isLight ? 0.14 : 0.20);
     const warningBorder = rgbaString(hexToRgb(c.semanticWarning), isLight ? 0.45 : 0.55);
-    const dangerTint = rgbaString(hexToRgb(c.semanticDanger), isLight ? 0.14 : 0.22);
-    const dangerHoverTint = rgbaString(hexToRgb(c.semanticDanger), isLight ? 0.22 : 0.32);
-    const dangerBorder = rgbaString(hexToRgb(c.semanticDanger), isLight ? 0.45 : 0.55);
+    const dangerRgb = hexToRgb(c.semanticDanger);
+    const dangerInk = pickContrastingInk(dangerRgb);
+    const dangerHoverBg = rgbToHex(mixRgb(dangerRgb, isLight ? [0, 0, 0] : [255, 255, 255], 0.12));
+    const dangerTint = rgbaString(dangerRgb, isLight ? 0.14 : 0.22);
+    const dangerHoverTint = rgbaString(dangerRgb, isLight ? 0.22 : 0.32);
+    const dangerBorder = rgbaString(dangerRgb, isLight ? 0.45 : 0.55);
     const sliderTrack = isLight ? 'rgba(0, 0, 0, 0.16)' : 'rgba(255, 255, 255, 0.16)';
     const r = ISLAND_SEMANTIC_ROLES;
 
@@ -539,6 +556,9 @@ function buildIslandOverrideCss(resolvedTheme) {
             `border-color: ${c.borderCard};`,
             `color: ${c.inkPrimary};`,
         ]),
+        formatCssRule(r.transparentSurfaces, [
+            `background-color: transparent;`,
+        ]),
         formatCssRule(r.dividers, [
             `background-color: ${c.borderCard};`,
         ]),
@@ -550,6 +570,9 @@ function buildIslandOverrideCss(resolvedTheme) {
         ]),
         formatCssRule(r.textPrimary, [
             `color: ${c.inkPrimary};`,
+        ]),
+        formatCssRule(r.inheritedText, [
+            `color: inherit;`,
         ]),
         formatCssRule(r.textSecondary, [
             `color: ${c.inkSecondary};`,
@@ -648,6 +671,21 @@ function buildIslandOverrideCss(resolvedTheme) {
     background-color: ${dangerHoverTint};
     color: ${c.semanticDanger};
 }`,
+        formatCssRule(r.semanticDangerButtons, [
+            `background-color: ${c.semanticDanger};`,
+            `border-color: ${dangerBorder};`,
+            `color: ${dangerInk};`,
+        ]),
+        formatCssRule(
+            r.semanticDangerButtons.map(sel => `${sel}:hover`),
+            [
+                `background-color: ${dangerHoverBg};`,
+                `color: ${dangerInk};`,
+            ]
+        ),
+        formatCssRule(r.semanticDangerButtonChildren, [
+            `color: ${dangerInk};`,
+        ]),
         formatCssRule(r.semanticDangerDots, [
             `background-color: ${c.semanticDanger};`,
         ]),
