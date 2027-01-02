@@ -5,6 +5,7 @@
   "url": "https://github.com/bedwen/nomon",
   "shell-version": ["50", "51"],
   "settings-schema": "org.gnome.shell.extensions.nomon-shelf",
+  "gettext-domain": "nomon-shelf",
   "beta": true,
   "version": 1
 }

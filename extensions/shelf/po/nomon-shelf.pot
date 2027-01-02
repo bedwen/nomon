@@ -1,0 +1,168 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the nomon-shelf package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-shelf\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-02 18:08+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: extensions/shelf/extension.js:395
+msgid "Nomon Shelf"
+msgstr ""
+
+#: extensions/shelf/extension.js:396
+msgid "Nomon File is unavailable. Enable Nomon File to process shelf files."
+msgstr ""
+
+#: extensions/shelf/prefs.js:20
+msgid "Nomon Shelf Settings"
+msgstr ""
+
+#: extensions/shelf/prefs.js:21
+msgid ""
+"Configure staging slots, overflow policy, slot usage behavior, offline "
+"storage, and the Shelf shortcut in Nomon Manager."
+msgstr ""
+
+#: shared/prefsBridge.js:257
+msgid ""
+"Nomon Manager could not be found. Launch it with \"make ui\" from the Nomon "
+"repository or install nomon-manager in ~/.local/bin."
+msgstr ""
+
+#: shared/prefsBridge.js:269
+msgid "Could not launch Nomon Manager: {error}"
+msgstr ""
+
+#: shared/prefsBridge.js:346
+msgid "Enabled {name}"
+msgstr ""
+
+#: shared/prefsBridge.js:436
+msgid "Open in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:442
+msgid "Open {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:483
+msgid "Opening Nomon Manager…"
+msgstr ""
+
+#: shared/prefsBridge.js:491
+msgid "Opened in Nomon Manager."
+msgstr ""
+
+#: shared/prefsBridge.js:493
+msgid "Opened {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:498 shared/prefsBridge.js:510
+msgid ""
+"Nomon Manager is unavailable. Run \"make ui\" from the Nomon repository to "
+"edit these settings."
+msgstr ""
+
+#: shared/prefsBridge.js:501
+msgid "Nomon Manager not found"
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:7
+msgid "Staging slot count"
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:8
+msgid "Number of staging slots available on the shelf (3 to 8)."
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:16
+msgid "Overflow policy when full"
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:17
+msgid ""
+"Choose whether dropping into a full shelf replaces the oldest unpinned item "
+"('fifo') or rejects the drop ('reject')."
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:21
+msgid "Remove item after Shell drag-out"
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:22
+msgid ""
+"Automatically remove unpinned items after dropping them onto a GNOME Shell "
+"target. Holding Shift keeps the item on the shelf. Clicking a text or image "
+"slot copies it to the clipboard without removing it."
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:27
+msgid "Maximum cached image size (MB)"
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:28
+msgid ""
+"Maximum byte size in megabytes for locally cached PNG or JPEG image drops."
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:32
+msgid "Persist shelf items across sessions"
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:33
+msgid ""
+"Save staged shelf items locally with owner-only permissions so they survive "
+"session restarts."
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:38
+msgid "Auto-expire unpinned items (minutes)"
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:39
+msgid ""
+"Automatically remove unpinned shelf items after this many minutes (0 "
+"disables auto-expiration). Pinned items are never expired."
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:43
+msgid "Clear unpinned items on logout"
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:44
+msgid ""
+"Automatically remove unpinned shelf items when the session ends or the "
+"extension is disabled. Pinned items are always exempt."
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:48
+msgid "Enable Drop & Transform (Shelf ↔ File)"
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:49
+msgid ""
+"Allow transforming staged shelf items directly in Nomon File over the local "
+"session D-Bus."
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:53
+msgid "Auto-stage Nomon File outputs back to Shelf"
+msgstr ""
+
+#: extensions/shelf/schemas/org.gnome.shell.extensions.nomon-shelf.gschema.xml:54
+msgid ""
+"Automatically place transformed outputs back into Shelf when a job triggered "
+"from Shelf completes cleanly."
+msgstr ""

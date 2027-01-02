@@ -290,7 +290,9 @@ export function createExtensionDependencyBanner({
     onToast = null,
     queryDependencyFn = queryExtensionDependencyStatus,
     enableExtensionFn = enableShellExtensionAsync,
+    t = s => s,
 }) {
+    const translate = typeof t === 'function' ? t : (s => s);
     const banner = new Adw.Banner({
         use_markup: false,
         revealed: false,
@@ -341,7 +343,7 @@ export function createExtensionDependencyBanner({
                     return;
                 if (enabled) {
                     applyBanner(DEPENDENCY_STATUS.ENABLED, false);
-                    onToast?.(`Enabled ${depName}`);
+                    onToast?.(translate('Enabled {name}').replace('{name}', depName));
                     refresh();
                 } else {
                     applyBanner(DEPENDENCY_STATUS.DISABLED, true);
@@ -416,6 +418,7 @@ export function fillManagerBridgePreferencesWindow({
             },
             queryDependencyFn,
             enableExtensionFn,
+            t: translate,
         });
         const bannerGroup = new Adw.PreferencesGroup();
         bannerGroup.add(banner);

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: nomon-salah\n"
 "Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
-"POT-Creation-Date: 2027-01-02 15:52+0000\n"
+"POT-Creation-Date: 2027-01-02 18:08+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -418,33 +418,37 @@ msgstr ""
 msgid "Could not launch Nomon Manager: {error}"
 msgstr ""
 
-#: shared/prefsBridge.js:433
+#: shared/prefsBridge.js:346
+msgid "Enabled {name}"
+msgstr ""
+
+#: shared/prefsBridge.js:436
 msgid "Open in Nomon Manager"
 msgstr ""
 
-#: shared/prefsBridge.js:439
+#: shared/prefsBridge.js:442
 msgid "Open {title} in Nomon Manager"
 msgstr ""
 
-#: shared/prefsBridge.js:480
+#: shared/prefsBridge.js:483
 msgid "Opening Nomon Manager…"
 msgstr ""
 
-#: shared/prefsBridge.js:488
+#: shared/prefsBridge.js:491
 msgid "Opened in Nomon Manager."
 msgstr ""
 
-#: shared/prefsBridge.js:490
+#: shared/prefsBridge.js:493
 msgid "Opened {title} in Nomon Manager"
 msgstr ""
 
-#: shared/prefsBridge.js:495 shared/prefsBridge.js:507
+#: shared/prefsBridge.js:498 shared/prefsBridge.js:510
 msgid ""
 "Nomon Manager is unavailable. Run \"make ui\" from the Nomon repository to "
 "edit these settings."
 msgstr ""
 
-#: shared/prefsBridge.js:498
+#: shared/prefsBridge.js:501
 msgid "Nomon Manager not found"
 msgstr ""
 

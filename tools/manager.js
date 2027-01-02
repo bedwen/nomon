@@ -13,6 +13,7 @@ import GLib from 'gi://GLib';
 import System from 'system';
 
 import {createDbusProxy, execCommand, isSafeRegularFileAsync} from '../shared/async.js';
+import {initGtkGettext, normalizeTranslator} from '../shared/gtkGettext.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {PackageUpdateService} from '../shared/packageUpdateService.js';
 import {getDependenciesForExtension} from '../shared/packageUpdatesLogic.js';
@@ -133,10 +134,19 @@ export class NomonManagerApp {
         autoShowOnboarding = true,
         commandTimeoutMs = COMMAND_TIMEOUT_MS,
         stateChangeDebounceMs = STATE_CHANGE_DEBOUNCE_MS,
+        translator = null,
     } = {}) {
         this._rootDir = typeof rootDir === 'string' && rootDir.trim()
             ? rootDir.trim()
             : resolveManagerRootDir();
+        this._i18n = translator
+            ? normalizeTranslator(translator)
+            : initGtkGettext({
+                domain: 'nomon-manager',
+                rootDir: this._rootDir,
+                moduleUrl: import.meta.url,
+            });
+        this._t = this._i18n.t;
         this._tracker = new ResourceTracker();
         this._previewRegistry = previewRegistry;
         this._exec = exec;
@@ -432,6 +442,7 @@ export class NomonManagerApp {
             application: this._app,
             tracker: this._tracker,
             previewRegistry: this._previewRegistry,
+            translator: this._i18n,
             iconSearchPath: this._rootDir
                 ? GLib.build_filenamev([this._rootDir, 'assets', 'icons'])
                 : null,
@@ -449,7 +460,7 @@ export class NomonManagerApp {
                 onOpenSoftwareUpdates: () => {
                     const opened = this._packageUpdates.openSoftwareUpdates();
                     if (!opened)
-                        this._window?.showToast('GNOME Software not found — update via your system package manager');
+                        this._window?.showToast(this._t('GNOME Software not found — update via your system package manager'));
                 },
                 onRefresh: () => {
                     this._refreshWithLoading().catch(err =>

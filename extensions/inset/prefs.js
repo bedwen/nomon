@@ -11,13 +11,17 @@ import {fillManagerBridgePreferencesWindow} from './lib/shared/prefsBridge.js';
 
 export default class NomonInsetPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
+        this.initTranslations();
+        const _ = s => this.gettext(s);
+
         fillManagerBridgePreferencesWindow({
             window,
             slug: 'inset',
-            title: 'Nomon Inset Settings',
-            description: 'Configure padding, gaps, Auto-Tile, drag-snap presets, floating applications, and shortcuts in Nomon Manager.',
+            title: _('Nomon Inset Settings'),
+            description: _('Configure padding, gaps, Auto-Tile, drag-snap presets, floating applications, and shortcuts in Nomon Manager.'),
             iconName: 'focus-windows-symbolic',
             extensionPath: this.path,
+            t: _,
         });
     }
 }

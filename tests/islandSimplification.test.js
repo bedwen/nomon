@@ -403,9 +403,15 @@ describe('Island Simplification: Schema, Contextual UI, 3-Tab Prefs & Shared CSS
     test('prefs.js implements 3 Libadwaita tabs, unified Resting Mode, and collapsible Dimensions', async () => {
         const prefsSrc = await readTextFile('tools/manager/ui/settings/islandSettingsPage.js');
 
-        assert(prefsSrc.includes("title: 'Resting Mode'"), 'islandSettingsPage.js must expose unified Resting Mode ComboRow');
-        assert(prefsSrc.includes('new Adw.ExpanderRow(') && prefsSrc.includes("title: 'Dimensions'"),
-            'islandSettingsPage.js must group numeric sizing controls inside a collapsible ExpanderRow');
+        assert(
+            prefsSrc.includes("title: 'Resting Mode'") || prefsSrc.includes("title: t('Resting Mode')"),
+            'islandSettingsPage.js must expose unified Resting Mode ComboRow'
+        );
+        assert(
+            prefsSrc.includes('new Adw.ExpanderRow(') &&
+            (prefsSrc.includes("title: 'Dimensions'") || prefsSrc.includes("title: t('Dimensions')")),
+            'islandSettingsPage.js must group numeric sizing controls inside a collapsible ExpanderRow'
+        );
         assert(prefsSrc.includes('EXPANDED_SECTION_OPTIONS'),
             'islandSettingsPage.js must build expanded-sections toggles from EXPANDED_SECTION_OPTIONS');
         assert(prefsSrc.includes("'expanded-sections'"),

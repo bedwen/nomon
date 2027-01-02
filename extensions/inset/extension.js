@@ -55,6 +55,12 @@ const GAP_SETTING_KEYS = [
 
 export default class NomonInsetExtension extends Extension {
     enable() {
+        this.initTranslations();
+        this._translator = {
+            t: s => this.gettext(s),
+            tn: (s, p, n) => this.ngettext(s, p, n),
+            tp: (ctx, s) => this.pgettext(ctx, s),
+        };
         this._tracker = new ResourceTracker();
         this._settings = this.getSettings();
         new ShellThemeService(this._tracker, 'inset');

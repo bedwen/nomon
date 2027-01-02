@@ -1,0 +1,23 @@
+# French translations for nomon-file package.
+# Copyright (C) 2027 Nomon Contributors
+# This file is distributed under the same license as the nomon-file package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-file\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-02 00:00+0000\n"
+"PO-Revision-Date: 2027-01-02 00:00+0000\n"
+"Last-Translator: Nomon Contributors\n"
+"Language-Team: French\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Nomon File Settings"
+msgstr "Paramètres de Nomon File"
+
+msgid "Configure triggers, compression presets, safety limits, and file manager integration in Nomon Manager."
+msgstr "Configurez les déclencheurs, les préréglages de compression, les limites de sécurité et l’intégration au gestionnaire de fichiers dans Nomon Manager."

@@ -55,12 +55,15 @@ export class CommandPaletteView {
      * @param {(query: string) => void} [callbacks.onActivate]
      * @param {() => void} callbacks.onDismiss
      */
-    constructor(tracker, {onQueryChanged, onExecuteItem, onActivate = null, onDismiss}) {
+    constructor(tracker, {onQueryChanged, onExecuteItem, onActivate = null, onDismiss, translator = null}) {
         this._tracker = tracker;
         this._onQueryChanged = onQueryChanged;
         this._onExecuteItem = onExecuteItem;
         this._onActivate = onActivate;
         this._onDismiss = onDismiss;
+        this._t = typeof translator === 'function'
+            ? translator
+            : (typeof translator?.t === 'function' ? translator.t : s => s);
 
         this._visible = false;
         this._results = [];
@@ -161,9 +164,9 @@ export class CommandPaletteView {
 
         this._searchEntry = new St.Entry({
             style_class: 'nomon-command-search',
-            accessible_name: 'Command search',
+            accessible_name: this._t('Command search'),
             accessible_role: Atk.Role.ENTRY,
-            hint_text: 'Type an app, window, math (2+2), unit (10 km to mi), or action…',
+            hint_text: this._t('Type an app, window, math (2+2), unit (10 km to mi), or action…'),
             can_focus: true,
             x_expand: true,
         });
@@ -226,12 +229,12 @@ export class CommandPaletteView {
         });
         this._emptyTitle = new St.Label({
             style_class: 'nomon-command-empty-title',
-            text: 'No matching commands',
+            text: this._t('No matching commands'),
             x_align: Clutter.ActorAlign.CENTER,
         });
         this._emptySubtitle = new St.Label({
             style_class: 'nomon-command-empty-subtitle',
-            text: 'Try an app name, math expression, unit conversion, or prefix like w: or s:',
+            text: this._t('Try an app name, math expression, unit conversion, or prefix like w: or s:'),
             x_align: Clutter.ActorAlign.CENTER,
         });
         this._emptyBox.add_child(this._emptyTitle);
@@ -271,7 +274,7 @@ export class CommandPaletteView {
         });
         footer.add_child(new St.Label({
             style_class: 'nomon-command-footer-hint',
-            text: '↑↓ Navigate   ↵ Execute / Copy   Esc Close',
+            text: this._t('↑↓ Navigate   ↵ Execute / Copy   Esc Close'),
             x_expand: true,
         }));
         this._root.add_child(footer);

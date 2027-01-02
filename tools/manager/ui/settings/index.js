@@ -5,6 +5,7 @@
  * GTK 4 / Libadwaita settings page builders in Nomon Manager.
  */
 
+import {normalizeTranslator} from '../../../../shared/gtkGettext.js';
 import {buildClipSettingsPage} from './clipSettingsPage.js';
 import {buildCommandSettingsPage} from './commandSettingsPage.js';
 import {buildFileSettingsPage} from './fileSettingsPage.js';
@@ -51,6 +52,8 @@ export function hasEmbeddedSettingsPage(uuid) {
  * @param {import('../../../../shared/lifecycle.js').ResourceTracker} options.tracker
  * @param {object} [options.callbacks={}]
  * @param {object|null} [options.themeState=null]
+ * @param {((text: string) => string)|{t?: Function, tn?: Function, tp?: Function}|null} [options.translator=null]
+ * @param {((text: string) => string)|{t?: Function, tn?: Function, tp?: Function}|null} [options.t=null]
  * @returns {{widget: import('gi://Gtk?version=4.0').Widget, title: string, onThemeChange?: (nextTheme: object|null) => void}|null}
  */
 export function buildExtensionSettingsPage({
@@ -60,18 +63,30 @@ export function buildExtensionSettingsPage({
     tracker,
     callbacks = {},
     themeState = null,
+    translator = null,
+    t = null,
 }) {
     const builder = typeof uuid === 'string' ? SETTINGS_BUILDERS[uuid] : null;
     if (!builder)
         return null;
 
+    const resolvedTranslator = normalizeTranslator(translator ?? t);
+
     if (!settings) {
         const displayName = extension?.displayName || extension?.name || uuid;
         return {
-            widget: createUnavailableSettingsPage(displayName),
-            title: `${displayName} Settings`,
+            widget: createUnavailableSettingsPage(displayName, null, resolvedTranslator),
+            title: resolvedTranslator.t('{name} Settings').replace('{name}', displayName),
         };
     }
 
-    return builder({extension, settings, tracker, callbacks, themeState});
+    return builder({
+        extension,
+        settings,
+        tracker,
+        callbacks,
+        themeState,
+        translator: resolvedTranslator,
+        t: resolvedTranslator.t,
+    });
 }

@@ -748,10 +748,13 @@ export function createTabbedSettingsContainer(tabs) {
  * Fallback status page shown when an extension's GSettings schema is not
  * currently installed or readable.
  */
-export function createUnavailableSettingsPage(displayName, reason = null) {
+export function createUnavailableSettingsPage(displayName, reason = null, translator = null) {
+    const translate = typeof translator === 'function'
+        ? translator
+        : (typeof translator?.t === 'function' ? translator.t : (s => s));
     return new Adw.StatusPage({
         icon_name: 'preferences-system-symbolic',
-        title: `${displayName} Settings Unavailable`,
-        description: reason || 'Install this extension to edit its settings directly in Nomon Manager.',
+        title: translate('{name} Settings Unavailable').replace('{name}', displayName),
+        description: reason || translate('Install this extension to edit its settings directly in Nomon Manager.'),
     });
 }

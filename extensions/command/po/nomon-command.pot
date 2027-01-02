@@ -1,0 +1,210 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the nomon-command package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-command\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-02 18:08+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: extensions/command/prefs.js:20
+msgid "Nomon Command Settings"
+msgstr ""
+
+#: extensions/command/prefs.js:21
+msgid ""
+"Configure global shortcut, enabled providers, result limits, layout options, "
+"and ecosystem bridges in Nomon Manager."
+msgstr ""
+
+#: extensions/command/ui/commandPaletteView.js:167
+msgid "Command search"
+msgstr ""
+
+#: extensions/command/ui/commandPaletteView.js:169
+msgid "Type an app, window, math (2+2), unit (10 km to mi), or action…"
+msgstr ""
+
+#: extensions/command/ui/commandPaletteView.js:232
+msgid "No matching commands"
+msgstr ""
+
+#: extensions/command/ui/commandPaletteView.js:237
+msgid ""
+"Try an app name, math expression, unit conversion, or prefix like w: or s:"
+msgstr ""
+
+#: extensions/command/ui/commandPaletteView.js:277
+msgid "↑↓ Navigate   ↵ Execute / Copy   Esc Close"
+msgstr ""
+
+#: shared/prefsBridge.js:257
+msgid ""
+"Nomon Manager could not be found. Launch it with \"make ui\" from the Nomon "
+"repository or install nomon-manager in ~/.local/bin."
+msgstr ""
+
+#: shared/prefsBridge.js:269
+msgid "Could not launch Nomon Manager: {error}"
+msgstr ""
+
+#: shared/prefsBridge.js:346
+msgid "Enabled {name}"
+msgstr ""
+
+#: shared/prefsBridge.js:436
+msgid "Open in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:442
+msgid "Open {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:483
+msgid "Opening Nomon Manager…"
+msgstr ""
+
+#: shared/prefsBridge.js:491
+msgid "Opened in Nomon Manager."
+msgstr ""
+
+#: shared/prefsBridge.js:493
+msgid "Opened {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:498 shared/prefsBridge.js:510
+msgid ""
+"Nomon Manager is unavailable. Run \"make ui\" from the Nomon repository to "
+"edit these settings."
+msgstr ""
+
+#: shared/prefsBridge.js:501
+msgid "Nomon Manager not found"
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:6
+msgid "Toggle command palette shortcut"
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:7
+msgid "Global keyboard shortcut to open or close the Nomon Command palette."
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:13
+msgid "Maximum visible results"
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:14
+msgid "Maximum number of ranked results displayed in the command palette list."
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:19
+msgid "Enable application launcher"
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:20
+msgid ""
+"Include installed desktop applications in command palette search results."
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:25
+msgid "Enable open window switcher"
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:26
+msgid ""
+"Include open windows across workspaces in command palette search results."
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:31
+msgid "Enable inline calculator"
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:32
+msgid ""
+"Evaluate arithmetic expressions offline directly inside the command palette."
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:37
+msgid "Enable offline unit converter"
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:38
+msgid ""
+"Convert universal SI and imperial units across length, mass, temperature, "
+"data size, and time."
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:43
+msgid "Enable system actions"
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:44
+msgid "Include screen lock, suspend, and Nomon theme toggle commands."
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:49
+msgid "Nomon Clip bridge"
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:50
+msgid ""
+"Search clipboard history and activate entries over the local org.nomon.Clip "
+"D-Bus service when Nomon Clip is active."
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:55
+msgid "Nomon Shelf bridge"
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:56
+msgid ""
+"Inspect and activate staged shelf items or stage from clipboard over org."
+"nomon.Shelf when Nomon Shelf is active."
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:61
+msgid "Nomon Focus bridge"
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:62
+msgid ""
+"Start, toggle, stop, or skip focus timer sessions over org.nomon.Focus when "
+"Nomon Focus is active."
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:67
+msgid "Nomon File bridge"
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:68
+msgid ""
+"Open local file paths or URIs in Nomon File over org.nomon.File when Nomon "
+"File is active."
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:73
+msgid "Show category prefix hints"
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:74
+msgid "Display compact category filter hints inside the command palette."
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:79
+msgid "Compact palette layout"
+msgstr ""
+
+#: extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml:80
+msgid "Use tighter row padding for denser result lists."
+msgstr ""

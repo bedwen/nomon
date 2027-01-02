@@ -53,11 +53,12 @@ const AUTO_EXPIRE_OPTIONS = [
  * @param {object} [options.callbacks={}]
  * @returns {{widget: Adw.PreferencesPage|Adw.StatusPage, title: string}}
  */
-export function buildShelfSettingsPage({extension, settings, tracker, callbacks = {}} = {}) {
+export function buildShelfSettingsPage({extension, settings, tracker, callbacks = {}, translator = null, t: tFn = null} = {}) {
+    const t = typeof translator?.t === 'function' ? translator.t : (typeof tFn === 'function' ? tFn : (s => s));
     if (!settings) {
         return {
-            widget: createUnavailableSettingsPage(extension?.name || 'Nomon Shelf'),
-            title: PAGE_TITLE,
+            widget: createUnavailableSettingsPage(extension?.name || 'Nomon Shelf', null, t),
+            title: t(PAGE_TITLE),
         };
     }
 
@@ -77,11 +78,12 @@ export function buildShelfSettingsPage({extension, settings, tracker, callbacks 
         onToast: message => callbacks?.onToast?.(message),
         queryDependencyFn: callbacks?.queryDependencyFn,
         enableExtensionFn: callbacks?.enableExtensionFn,
+        t,
     });
     container.append(islandBanner);
 
     const page = new Adw.PreferencesPage({
-        title: PAGE_TITLE,
+        title: t(PAGE_TITLE),
         icon_name: 'folder-drag-accept-symbolic',
     });
     const innerScroll = page.get_first_child?.();
@@ -278,7 +280,7 @@ export function buildShelfSettingsPage({extension, settings, tracker, callbacks 
 
     return {
         widget: container,
-        title: PAGE_TITLE,
+        title: t(PAGE_TITLE),
         onSynergyUpdate: integrationsCard.update,
     };
 }

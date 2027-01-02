@@ -356,11 +356,12 @@ function loadAvailableApps() {
  * @param {object} [params.callbacks]
  * @returns {{widget: Gtk.Widget, title: string}}
  */
-export function buildInsetSettingsPage({extension, settings, tracker, callbacks = {}} = {}) {
+export function buildInsetSettingsPage({extension, settings, tracker, callbacks = {}, translator = null, t: tFn = null} = {}) {
+    const t = typeof translator?.t === 'function' ? translator.t : (typeof tFn === 'function' ? tFn : (s => s));
     if (!settings) {
         return {
-            widget: createUnavailableSettingsPage(extension?.name || 'Nomon Inset'),
-            title: PAGE_TITLE,
+            widget: createUnavailableSettingsPage(extension?.name || 'Nomon Inset', null, t),
+            title: t(PAGE_TITLE),
         };
     }
 
@@ -1297,6 +1298,6 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
 
     return {
         widget: container,
-        title: PAGE_TITLE,
+        title: t(PAGE_TITLE),
     };
 }

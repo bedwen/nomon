@@ -179,20 +179,24 @@ export function getPhaseDurationSec(phase, config = DEFAULT_FOCUS_CONFIG) {
 }
 
 /**
- * Returns a human-readable English label for a phase.
+ * Returns a human-readable label for a phase, optionally localized via `t`.
  *
  * @param {string} phase
+ * @param {((text: string) => string)|{t?: (text: string) => string}|null} [t=null]
  * @returns {string}
  */
-export function getPhaseLabel(phase) {
+export function getPhaseLabel(phase, t = null) {
+    const translate = typeof t === 'function'
+        ? t
+        : (typeof t?.t === 'function' ? t.t : (s => s));
     switch (phase) {
     case FOCUS_PHASES.SHORT_BREAK:
-        return 'Short Break';
+        return translate('Short Break');
     case FOCUS_PHASES.LONG_BREAK:
-        return 'Long Break';
+        return translate('Long Break');
     case FOCUS_PHASES.FOCUS:
     default:
-        return 'Focus';
+        return translate('Focus');
     }
 }
 

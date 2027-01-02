@@ -10,8 +10,14 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {FOCUS_PHASES, getPhaseLabel} from '../lib/shared/focusTimerLogic.js';
 
 export class FocusFeedbackService {
-    constructor(settings) {
+    constructor(settings, {translator = null} = {}) {
         this._settings = settings;
+        this._t = typeof translator === 'function'
+            ? translator
+            : (typeof translator?.t === 'function' ? translator.t : s => s);
+        this._tn = typeof translator?.tn === 'function'
+            ? translator.tn
+            : ((s, p, n) => (n === 1 ? s : p));
     }
 
     notifyPhaseFinished({finishedPhase, nextPhase}, {locked = false, suppressNotification = false} = {}) {
@@ -23,8 +29,8 @@ export class FocusFeedbackService {
     }
 
     notifyAppUnavailable() {
-        const title = 'Nomon Focus app unavailable';
-        const body = 'The nomon-focus companion app is not installed. Run "make install-focus-app" to install it.';
+        const title = this._t('Nomon Focus app unavailable');
+        const body = this._t('The nomon-focus companion app is not installed. Run "make install-focus-app" to install it.');
 
         try {
             Main.notify(title, body);
@@ -40,9 +46,12 @@ export class FocusFeedbackService {
         if (!this._settings.get_boolean('notifications-enabled'))
             return;
 
-        const noun = progress.target === 1 ? 'session' : 'sessions';
-        const title = 'Daily focus goal reached';
-        const body = `Completed ${progress.completed} of ${progress.target} focus ${noun} today.`;
+        const noun = this._tn('session', 'sessions', progress.target);
+        const title = this._t('Daily focus goal reached');
+        const body = this._t('Completed %d of %d focus %s today.')
+            .replace('%d', String(progress.completed))
+            .replace('%d', String(progress.target))
+            .replace('%s', noun);
 
         try {
             Main.notify(title, body);
@@ -54,19 +63,19 @@ export class FocusFeedbackService {
     _playCompletionSound() {
         try {
             const player = global.display?.get_sound_player?.();
-            player?.play_from_theme('complete', 'Nomon Focus timer finished', null);
+            player?.play_from_theme('complete', this._t('Nomon Focus timer finished'), null);
         } catch {
             // Sound player unavailable (e.g., headless test session)
         }
     }
 
     _showNotification(finishedPhase, nextPhase) {
-        const finishedLabel = getPhaseLabel(finishedPhase);
-        const nextLabel = getPhaseLabel(nextPhase);
+        const finishedLabel = getPhaseLabel(finishedPhase, this._t);
+        const nextLabel = getPhaseLabel(nextPhase, this._t);
         const title = finishedPhase === FOCUS_PHASES.FOCUS
-            ? 'Focus session complete'
-            : `${finishedLabel} complete`;
-        const body = `Ready for ${nextLabel}.`;
+            ? this._t('Focus session complete')
+            : this._t('%s complete').replace('%s', finishedLabel);
+        const body = this._t('Ready for %s.').replace('%s', nextLabel);
 
         try {
             Main.notify(title, body);

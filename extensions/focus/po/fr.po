@@ -1,0 +1,49 @@
+# French translations for nomon-focus package.
+# Copyright (C) 2027 Nomon Contributors
+# This file is distributed under the same license as the nomon-focus package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-focus\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-02 00:00+0000\n"
+"PO-Revision-Date: 2027-01-02 00:00+0000\n"
+"Last-Translator: Nomon Contributors\n"
+"Language-Team: French\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Nomon Focus Settings"
+msgstr "Paramètres de Nomon Focus"
+
+msgid "Configure timer durations, quick presets, break alerts, lockscreen rules, default tags, and shortcuts in Nomon Manager."
+msgstr "Configurez les durées du minuteur, les préréglages rapides, les alertes de pause, les règles d’écran de verrouillage, les étiquettes par défaut et les raccourcis dans Nomon Manager."
+
+msgid "Focus"
+msgstr "Concentration"
+
+msgid "Short Break"
+msgstr "Pause courte"
+
+msgid "Long Break"
+msgstr "Pause longue"
+
+msgid "Daily focus goal reached"
+msgstr "Objectif quotidien de concentration atteint"
+
+msgid "Focus session complete"
+msgstr "Session de concentration terminée"
+
+msgid "%s complete"
+msgstr "%s terminée"
+
+msgid "Ready for %s."
+msgstr "Prêt pour %s."
+
+msgid "session"
+msgid_plural "sessions"
+msgstr[0] "session"
+msgstr[1] "sessions"

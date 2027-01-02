@@ -270,11 +270,12 @@ function createStrvSlotComboRow({tracker, settings, key, index, title}) {
  * @param {object|null} [options.themeState=null]
  * @returns {{widget: Adw.PreferencesPage|Adw.StatusPage|Gtk.Box, title: string, onThemeChange?: (nextTheme: object|null) => void}}
  */
-export function buildTouchpadSettingsPage({extension, settings, tracker, callbacks = {}, themeState = null} = {}) {
+export function buildTouchpadSettingsPage({extension, settings, tracker, callbacks = {}, themeState = null, translator = null, t: tFn = null} = {}) {
+    const t = typeof translator?.t === 'function' ? translator.t : (typeof tFn === 'function' ? tFn : (s => s));
     if (!settings) {
         return {
-            widget: createUnavailableSettingsPage(extension?.name || 'Nomon Touchpad'),
-            title: PAGE_TITLE,
+            widget: createUnavailableSettingsPage(extension?.name || 'Nomon Touchpad', null, t),
+            title: t(PAGE_TITLE),
         };
     }
 
@@ -1411,7 +1412,7 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
 
     return {
         widget: container,
-        title: PAGE_TITLE,
+        title: t(PAGE_TITLE),
         onThemeChange,
     };
 }

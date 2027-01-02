@@ -1,0 +1,671 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the nomon-inset package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-inset\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-02 18:08+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: extensions/inset/prefs.js:20
+msgid "Nomon Inset Settings"
+msgstr ""
+
+#: extensions/inset/prefs.js:21
+msgid ""
+"Configure padding, gaps, Auto-Tile, drag-snap presets, floating "
+"applications, and shortcuts in Nomon Manager."
+msgstr ""
+
+#: shared/prefsBridge.js:257
+msgid ""
+"Nomon Manager could not be found. Launch it with \"make ui\" from the Nomon "
+"repository or install nomon-manager in ~/.local/bin."
+msgstr ""
+
+#: shared/prefsBridge.js:269
+msgid "Could not launch Nomon Manager: {error}"
+msgstr ""
+
+#: shared/prefsBridge.js:346
+msgid "Enabled {name}"
+msgstr ""
+
+#: shared/prefsBridge.js:436
+msgid "Open in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:442
+msgid "Open {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:483
+msgid "Opening Nomon Manager…"
+msgstr ""
+
+#: shared/prefsBridge.js:491
+msgid "Opened in Nomon Manager."
+msgstr ""
+
+#: shared/prefsBridge.js:493
+msgid "Opened {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:498 shared/prefsBridge.js:510
+msgid ""
+"Nomon Manager is unavailable. Run \"make ui\" from the Nomon repository to "
+"edit these settings."
+msgstr ""
+
+#: shared/prefsBridge.js:501
+msgid "Nomon Manager not found"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:6
+msgid "Enable Inset framing"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:7
+msgid ""
+"Apply outer margins and clearances around padded and tiled windows. Disable "
+"to tile windows edge-to-edge without outer inset margins."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:11
+msgid "Automatically pad maximized windows"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:12
+msgid ""
+"Automatically inset newly maximized normal windows inside the monitor work "
+"area using configured outer gaps without reserving workspace struts."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:16
+msgid "Auto-tile windows"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:17
+msgid ""
+"Automatically arrange eligible normal windows on each workspace and monitor "
+"using a Binary Space Partitioning tree inside the padded work area."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:21
+msgid "Floating application classes"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:22
+msgid ""
+"List of application WM_CLASS values automatically excluded from BSP auto-"
+"tiling."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:26
+msgid "Enable smart drag-to-snap and BSP drag-to-tile"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:27
+msgid ""
+"Show live snap previews when dragging windows near monitor edges or corners, "
+"support the modifier-triggered multi-zone overlay, and enable smart BSP "
+"split or swap drops while auto-tiling is active."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:36
+msgid "Multi-zone overlay layout preset"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:37
+msgid ""
+"Zone template displayed when holding the overlay modifier key while dragging "
+"a window."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:47
+msgid "Multi-zone overlay modifier key"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:48
+msgid ""
+"Modifier key held during a window drag to show the multi-zone snap overlay."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:52
+msgid "Show active window focus border"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:53
+msgid ""
+"Draw a lightweight non-interactive border around the currently focused "
+"window without reserving workspace struts."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:57
+msgid "Show focus border only during auto-tiling"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:58
+msgid ""
+"Restrict the active window focus border overlay to when automatic BSP tiling "
+"is enabled."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:63
+msgid "Focus border width"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:64
+msgid ""
+"Thickness in logical pixels of the active window focus border (1 to 8 px)."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:68
+msgid "Focus border color"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:69
+msgid "Hex accent color used for the active window focus border overlay."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:74
+msgid "Top outer gap"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:75
+msgid ""
+"Outer gap in pixels between the top edge of the work area and padded or "
+"tiled windows."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:80
+msgid "Bottom outer gap"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:81
+msgid ""
+"Outer gap in pixels between the bottom edge of the work area and padded or "
+"tiled windows."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:86
+msgid "Side outer gap"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:87
+msgid ""
+"Outer gap in pixels on the left and right edges of the work area for padded "
+"or tiled windows."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:92
+msgid "Inner tiling gap"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:93
+msgid ""
+"Spacing in pixels between adjacent tiled windows in half and quarter layouts."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:97
+msgid "Smart outer gaps"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:98
+msgid ""
+"Hide outer monitor gaps when only a single tiled window is present on a "
+"monitor during auto-tiling."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:102
+msgid "Respect Nomon Island top clearance"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:103
+msgid ""
+"Keeps padded and tiled windows below Nomon Island on the primary monitor "
+"when Nomon Island is active."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:108
+msgid "Nomon Island top clearance"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:109
+msgid ""
+"Override top clearance in pixels on the primary monitor when Nomon Island is "
+"active. Set to 0 to auto-detect from Nomon Island."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:113
+msgid "Disable dock auto-hide while Inset is enabled"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:114
+msgid ""
+"Temporarily pin an auto-hiding dock in fixed mode while Inset framing is "
+"enabled, restoring your previous dock setting when turned off."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:118
+msgid "Respect floating dock clearance"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:119
+msgid ""
+"Keeps padded and tiled windows clear of an active auto-hiding or intellihide "
+"dock so the dock remains visible without reserving workspace struts."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:124
+msgid "Dock clearance"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:125
+msgid ""
+"Override clearance in pixels along an active floating dock edge. Set to 0 to "
+"auto-detect from dock icon size (ignored when the dock is fixed or disabled)."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:129
+msgid "Fill window with gaps"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:130
+msgid ""
+"Keyboard shortcut to fit the focused window inside the padded work area."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:134
+msgid "Tile window left half"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:135
+msgid ""
+"Keyboard shortcut to tile the focused window to the left half with gaps."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:139
+msgid "Tile window right half"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:140
+msgid ""
+"Keyboard shortcut to tile the focused window to the right half with gaps."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:144
+msgid "Tile window top half"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:145
+msgid "Keyboard shortcut to tile the focused window to the top half with gaps."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:149
+msgid "Tile window bottom half"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:150
+msgid ""
+"Keyboard shortcut to tile the focused window to the bottom half with gaps."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:154
+msgid "Tile window top-left quarter"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:155
+msgid ""
+"Keyboard shortcut to tile the focused window to the top-left quarter with "
+"gaps."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:159
+msgid "Tile window top-right quarter"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:160
+msgid ""
+"Keyboard shortcut to tile the focused window to the top-right quarter with "
+"gaps."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:164
+msgid "Tile window bottom-left quarter"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:165
+msgid ""
+"Keyboard shortcut to tile the focused window to the bottom-left quarter with "
+"gaps."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:169
+msgid "Tile window bottom-right quarter"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:170
+msgid ""
+"Keyboard shortcut to tile the focused window to the bottom-right quarter "
+"with gaps."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:174
+msgid "Tile window left third"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:175
+msgid ""
+"Keyboard shortcut to tile the focused window to the left third column with "
+"gaps."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:179
+msgid "Tile window center third"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:180
+msgid ""
+"Keyboard shortcut to tile the focused window to the center third column with "
+"gaps."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:184
+msgid "Tile window right third"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:185
+msgid ""
+"Keyboard shortcut to tile the focused window to the right third column with "
+"gaps."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:189
+msgid "Tile window left two-thirds"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:190
+msgid ""
+"Keyboard shortcut to tile the focused window across the left two-thirds with "
+"gaps."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:194
+msgid "Tile window right two-thirds"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:195
+msgid ""
+"Keyboard shortcut to tile the focused window across the right two-thirds "
+"with gaps."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:199
+msgid "Toggle auto-tiling"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:200
+msgid "Enable or disable automatic BSP window tiling."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:204
+msgid "Toggle window floating"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:205
+msgid "Exclude or re-include the focused window in automatic BSP tiling."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:209
+msgid "Toggle application floating rule"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:210
+msgid ""
+"Persistently exclude or re-include the focused window's application class in "
+"automatic BSP tiling."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:214
+msgid "Rotate split orientation"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:215
+msgid "Flip the focused window's BSP split between horizontal and vertical."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:219
+msgid "Swap tiled window left"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:220
+msgid "Swap the focused tiled window with its neighbor to the left."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:224
+msgid "Swap tiled window right"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:225
+msgid "Swap the focused tiled window with its neighbor to the right."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:229
+msgid "Swap tiled window up"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:230
+msgid "Swap the focused tiled window with its neighbor above."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:234
+msgid "Swap tiled window down"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:235
+msgid "Swap the focused tiled window with its neighbor below."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:239
+msgid "Focus tiled window left"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:240
+msgid "Move keyboard focus to the nearest tiled window to the left."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:244
+msgid "Focus tiled window right"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:245
+msgid "Move keyboard focus to the nearest tiled window to the right."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:249
+msgid "Focus tiled window up"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:250
+msgid "Move keyboard focus to the nearest tiled window above."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:254
+msgid "Focus tiled window down"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:255
+msgid "Move keyboard focus to the nearest tiled window below."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:259
+msgid "Grow tiled window width"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:260
+msgid "Increase the horizontal BSP split share for the focused tiled window."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:264
+msgid "Shrink tiled window width"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:265
+msgid "Decrease the horizontal BSP split share for the focused tiled window."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:269
+msgid "Grow tiled window height"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:270
+msgid "Increase the vertical BSP split share for the focused tiled window."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:274
+msgid "Shrink tiled window height"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:275
+msgid "Decrease the vertical BSP split share for the focused tiled window."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:279
+msgid "Equalize split ratios"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:280
+msgid "Reset all BSP split ratios on the focused monitor to equal halves."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:284
+msgid "Toggle zoom (monocle)"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:285
+msgid ""
+"Temporarily expand the focused tiled window to fill the padded work area "
+"without altering the BSP layout tree."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:289
+msgid "Promote window to primary"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:290
+msgid ""
+"Swap the focused tiled window into the primary (leftmost) BSP layout slot."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:294
+msgid "Custom workspace layout profiles"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:295
+msgid ""
+"JSON array of user-defined workspace layout profiles (name, autoTile, "
+"primaryRatio, gapsOverride, pinnedWorkspaces)."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:299
+msgid "Workspace-to-profile bindings"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:300
+msgid ""
+"JSON object mapping 0-based workspace indices to profile IDs for automatic "
+"switching on workspace change."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:304
+msgid "Active workspace profile ID"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:305
+msgid ""
+"Currently applied workspace profile ID, or empty string when using default "
+"settings."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:309
+msgid "Cycle workspace profile"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:310
+msgid ""
+"Keyboard shortcut to cycle through available built-in and custom workspace "
+"layout profiles."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:314
+msgid "Apply workspace profile 1"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:315
+msgid "Keyboard shortcut to apply the first workspace profile."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:319
+msgid "Apply workspace profile 2"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:320
+msgid "Keyboard shortcut to apply the second workspace profile."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:324
+msgid "Apply workspace profile 3"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:325
+msgid "Keyboard shortcut to apply the third workspace profile."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:329
+msgid "Apply workspace profile 4"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:330
+msgid "Keyboard shortcut to apply the fourth workspace profile."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:334
+msgid "Internal: dock auto-hide state saved"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:335
+msgid ""
+"Internal state flag tracking whether Nomon Inset saved and temporarily "
+"disabled Dash to Dock / Ubuntu Dock auto-hide."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:339
+msgid "Internal: saved dock-fixed value"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:340
+msgid ""
+"Internal state storing the pre-inset Dash to Dock / Ubuntu Dock dock-fixed "
+"value for restoration."
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:344
+msgid "Internal: saved autohide value"
+msgstr ""
+
+#: extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml:345
+msgid ""
+"Internal state storing the pre-inset Dash to Dock / Ubuntu Dock autohide "
+"value for restoration."
+msgstr ""

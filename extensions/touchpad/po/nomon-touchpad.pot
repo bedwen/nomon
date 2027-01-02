@@ -1,0 +1,429 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the nomon-touchpad package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-touchpad\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-02 18:08+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: extensions/touchpad/extension.js:301
+msgid "Nomon Touchpad — Gesture Mode Fallback"
+msgstr ""
+
+#: extensions/touchpad/extension.js:303
+msgid ""
+"Physical surface capture is unavailable; switched to Gesture mode. Open "
+"Touchpad Settings → Permissions in Nomon Manager to review udev access."
+msgstr ""
+
+#: extensions/touchpad/prefs.js:20
+msgid "Nomon Touchpad Settings"
+msgstr ""
+
+#: extensions/touchpad/prefs.js:21
+msgid ""
+"Configure input mode, activation, edge and grid zones, gestures, and "
+"permissions disclosure in Nomon Manager."
+msgstr ""
+
+#: shared/prefsBridge.js:257
+msgid ""
+"Nomon Manager could not be found. Launch it with \"make ui\" from the Nomon "
+"repository or install nomon-manager in ~/.local/bin."
+msgstr ""
+
+#: shared/prefsBridge.js:269
+msgid "Could not launch Nomon Manager: {error}"
+msgstr ""
+
+#: shared/prefsBridge.js:346
+msgid "Enabled {name}"
+msgstr ""
+
+#: shared/prefsBridge.js:436
+msgid "Open in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:442
+msgid "Open {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:483
+msgid "Opening Nomon Manager…"
+msgstr ""
+
+#: shared/prefsBridge.js:491
+msgid "Opened in Nomon Manager."
+msgstr ""
+
+#: shared/prefsBridge.js:493
+msgid "Opened {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:498 shared/prefsBridge.js:510
+msgid ""
+"Nomon Manager is unavailable. Run \"make ui\" from the Nomon repository to "
+"edit these settings."
+msgstr ""
+
+#: shared/prefsBridge.js:501
+msgid "Nomon Manager not found"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:6
+msgid "Trigger shortcut"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:7
+msgid ""
+"Global keyboard shortcut used to activate or hold open the touchpad control "
+"surface."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:17
+msgid "Input mode"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:18
+msgid ""
+"Choose zero-root pure GJS gesture mode, automatic mode, or physical surface "
+"mode requiring the udev rule."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:28
+msgid "Activation mode"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:29
+msgid ""
+"Controls whether the trigger shortcut uses smart tap-or-hold hybrid "
+"behavior, strict hold-to-use, or toggle latching."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:34
+msgid "Show visual reference HUD"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:35
+msgid ""
+"Display the on-screen touchpad reference map while touchpad mode is active. "
+"Turn off once physical zones feel familiar by muscle memory."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:40
+msgid "Auto-close after interaction"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:41
+msgid ""
+"Automatically close the overlay after completing an interaction and "
+"releasing contact."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:47
+msgid "Idle timeout (seconds)"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:48
+msgid ""
+"Seconds of inactivity before a latched overlay closes automatically. Set to "
+"0 to disable."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:54
+msgid "Edge slider width (%)"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:55
+msgid ""
+"Percentage of the touchpad surface allocated to each active perimeter slider "
+"edge."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:61
+msgid "Inner deadzone (%)"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:62
+msgid ""
+"Neutral margin separating perimeter edge sliders from the center action grid."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:68
+msgid "Slider sensitivity"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:69
+msgid "Multiplier applied to edge slider travel and scroll fallback deltas."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:74
+msgid "Left edge action"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:75
+msgid "Action bound to the left vertical perimeter edge slider."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:80
+msgid "Right edge action"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:81
+msgid "Action bound to the right vertical perimeter edge slider."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:86
+msgid "Top edge action"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:87
+msgid "Action bound to the top horizontal perimeter edge slider."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:92
+msgid "Bottom edge action"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:93
+msgid "Action bound to the bottom horizontal perimeter edge slider."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:104
+msgid "Center grid layout"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:105
+msgid "Dimensions of the tactile center action grid."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:114
+msgid "Grid trigger mode"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:115
+msgid ""
+"Whether grid tiles activate on physical click only or on either a quick tap "
+"or physical click."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:120
+msgid "Grid tile actions"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:121
+msgid "Ordered list of action identifiers mapped to center grid tiles."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:126
+msgid "Suppress duplicate system OSD"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:127
+msgid ""
+"Prevent default system OSD popups while the touchpad surface overlay is "
+"displaying live feedback."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:132
+msgid "Auto-close after tile activation"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:133
+msgid ""
+"Close the overlay automatically after activating a grid tile or edge click "
+"shortcut while keeping it open during edge slider drags."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:138
+msgid "Invert left edge direction"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:139
+msgid ""
+"Reverse the direction applied when sliding along the left perimeter edge."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:144
+msgid "Invert right edge direction"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:145
+msgid ""
+"Reverse the direction applied when sliding along the right perimeter edge."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:150
+msgid "Invert top edge direction"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:151
+msgid ""
+"Reverse the direction applied when sliding along the top perimeter edge."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:156
+msgid "Invert bottom edge direction"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:157
+msgid ""
+"Reverse the direction applied when sliding along the bottom perimeter edge."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:162
+msgid "Left edge click action"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:163
+msgid ""
+"Action triggered when clicking directly on the left perimeter edge without "
+"dragging."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:168
+msgid "Right edge click action"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:169
+msgid ""
+"Action triggered when clicking directly on the right perimeter edge without "
+"dragging."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:174
+msgid "Top edge click action"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:175
+msgid ""
+"Action triggered when clicking directly on the top perimeter edge without "
+"dragging."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:180
+msgid "Bottom edge click action"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:181
+msgid ""
+"Action triggered when clicking directly on the bottom perimeter edge without "
+"dragging."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:186
+msgid "Shift layer grid actions"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:187
+msgid ""
+"Ordered list of action identifiers mapped to center grid tiles while holding "
+"Shift."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:197
+msgid "Two-finger physical action"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:198
+msgid "Action mapped to two-finger gestures in physical surface mode."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:203
+msgid "Browser tab switching on top edge"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:204
+msgid ""
+"Temporarily map the top edge to switch browser tabs whenever a web browser "
+"window is focused."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:209
+msgid "Per-application action profiles"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:210
+msgid ""
+"JSON array of user-configured per-application (WM_CLASS) edge slider and "
+"grid action override profiles."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:215
+msgid "Show blind-mode feedback on Nomon Island"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:216
+msgid ""
+"Forward concise value feedback to Nomon Island while the visual touchpad HUD "
+"is disabled."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:221
+msgid "Gesture mode three-finger swipe up action"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:222
+msgid ""
+"Tile action triggered by a three-finger upward swipe in zero-root Gesture "
+"mode."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:227
+msgid "Gesture mode three-finger swipe down action"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:228
+msgid ""
+"Tile action triggered by a three-finger downward swipe in zero-root Gesture "
+"mode."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:233
+msgid "Gesture mode four-finger swipe up action"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:234
+msgid ""
+"Tile action triggered by a four-finger upward swipe in zero-root Gesture "
+"mode."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:239
+msgid "Gesture mode four-finger swipe down action"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:240
+msgid ""
+"Tile action triggered by a four-finger downward swipe in zero-root Gesture "
+"mode."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:245
+msgid "Gesture mode pinch-in action"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:246
+msgid ""
+"Tile action triggered by pinching fingers inward in zero-root Gesture mode."
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:251
+msgid "Gesture mode pinch-out action"
+msgstr ""
+
+#: extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml:252
+msgid ""
+"Tile action triggered by pinching fingers outward in zero-root Gesture mode."
+msgstr ""

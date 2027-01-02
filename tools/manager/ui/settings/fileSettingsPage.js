@@ -459,18 +459,19 @@ const PAGE_TITLE = 'Nomon File Settings';
  * @param {object} [options.callbacks]
  * @returns {{widget: Gtk.Widget, title: string}}
  */
-export function buildFileSettingsPage({extension, settings, tracker, callbacks = {}} = {}) {
+export function buildFileSettingsPage({extension, settings, tracker, callbacks = {}, translator = null, t: tFn = null} = {}) {
+    const t = typeof translator?.t === 'function' ? translator.t : (typeof tFn === 'function' ? tFn : (s => s));
     if (!settings) {
         return {
-            widget: createUnavailableSettingsPage(extension?.name || 'Nomon File'),
-            title: PAGE_TITLE,
+            widget: createUnavailableSettingsPage(extension?.name || 'Nomon File', null, t),
+            title: t(PAGE_TITLE),
         };
     }
 
     const {container, pages} = createTabbedSettingsContainer([
-        {name: 'general', title: 'General & Output', iconName: 'preferences-system-symbolic'},
-        {name: 'recipes', title: 'Custom Recipes', iconName: 'view-list-symbolic'},
-        {name: 'limits', title: 'Limits & Integration', iconName: 'system-file-manager-symbolic'},
+        {name: 'general', title: t('General & Output'), iconName: 'preferences-system-symbolic'},
+        {name: 'recipes', title: t('Custom Recipes'), iconName: 'view-list-symbolic'},
+        {name: 'limits', title: t('Limits & Integration'), iconName: 'system-file-manager-symbolic'},
     ]);
     const {
         general: generalPage,
@@ -480,14 +481,14 @@ export function buildFileSettingsPage({extension, settings, tracker, callbacks =
 
     // 1. Trigger & Shortcut
     const triggerGroup = new Adw.PreferencesGroup({
-        title: 'Trigger &amp; Shortcut',
-        description: 'Configure how the radial file action wheel opens.',
+        title: t('Trigger &amp; Shortcut'),
+        description: t('Configure how the radial file action wheel opens.'),
     });
 
     const shortcutRow = createShortcutRecorderRow({
         tracker,
-        title: 'Toggle Nomon File',
-        subtitle: 'Global keyboard shortcut to open or close the radial file action wheel.',
+        title: t('Toggle Nomon File'),
+        subtitle: t('Global keyboard shortcut to open or close the radial file action wheel.'),
         settings,
         key: 'toggle-file-shortcut',
         defaultBinding: '<Super><Shift>f',
@@ -647,6 +648,6 @@ export function buildFileSettingsPage({extension, settings, tracker, callbacks =
 
     return {
         widget: container,
-        title: PAGE_TITLE,
+        title: t(PAGE_TITLE),
     };
 }

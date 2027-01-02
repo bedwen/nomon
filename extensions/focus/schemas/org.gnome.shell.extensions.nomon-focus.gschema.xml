@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<schemalist>
+<schemalist gettext-domain="nomon-focus">
   <enum id="org.gnome.shell.extensions.nomon-focus.DisplayMode">
     <value nick="companion" value="0"/>
     <value nick="integrated" value="1"/>

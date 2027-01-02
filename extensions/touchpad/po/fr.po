@@ -1,0 +1,29 @@
+# French translations for nomon-touchpad package.
+# Copyright (C) 2027 Nomon Contributors
+# This file is distributed under the same license as the nomon-touchpad package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-touchpad\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-02 00:00+0000\n"
+"PO-Revision-Date: 2027-01-02 00:00+0000\n"
+"Last-Translator: Nomon Contributors\n"
+"Language-Team: French\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Nomon Touchpad Settings"
+msgstr "Paramètres de Nomon Touchpad"
+
+msgid "Configure input mode, activation, edge and grid zones, gestures, and permissions disclosure in Nomon Manager."
+msgstr "Configurez le mode d’entrée, l’activation, les zones de bordure et de grille, les gestes et les permissions dans Nomon Manager."
+
+msgid "Nomon Touchpad — Gesture Mode Fallback"
+msgstr "Nomon Touchpad — Repli en mode gestuel"
+
+msgid "Physical surface capture is unavailable; switched to Gesture mode. Open Touchpad Settings → Permissions in Nomon Manager to review udev access."
+msgstr "La capture de la surface physique est indisponible ; bascule en mode gestuel. Ouvrez Paramètres Touchpad → Permissions dans Nomon Manager pour vérifier l’accès udev."

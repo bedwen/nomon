@@ -1,0 +1,38 @@
+# French translations for nomon-command package.
+# Copyright (C) 2027 Nomon Contributors
+# This file is distributed under the same license as the nomon-command package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-command\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-02 00:00+0000\n"
+"PO-Revision-Date: 2027-01-02 00:00+0000\n"
+"Last-Translator: Nomon Contributors\n"
+"Language-Team: French\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Nomon Command Settings"
+msgstr "Paramètres de Nomon Command"
+
+msgid "Configure global shortcut, enabled providers, result limits, layout options, and ecosystem bridges in Nomon Manager."
+msgstr "Configurez le raccourci global, les fournisseurs activés, les limites de résultats, la disposition et les ponts d’écosystème dans Nomon Manager."
+
+msgid "Command search"
+msgstr "Recherche de commandes"
+
+msgid "Type an app, window, math (2+2), unit (10 km to mi), or action…"
+msgstr "Saisissez une application, une fenêtre, un calcul (2+2), une unité (10 km to mi) ou une action…"
+
+msgid "No matching commands"
+msgstr "Aucune commande correspondante"
+
+msgid "Try an app name, math expression, unit conversion, or prefix like w: or s:"
+msgstr "Essayez un nom d’application, une expression mathématique, une conversion d’unité ou un préfixe comme w: ou s:"
+
+msgid "↑↓ Navigate   ↵ Execute / Copy   Esc Close"
+msgstr "↑↓ Naviguer   ↵ Exécuter / Copier   Échap Fermer"

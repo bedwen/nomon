@@ -43,13 +43,21 @@ import {FocusCapsuleView} from './ui/focusCapsuleView.js';
 
 export default class NomonFocusExtension extends Extension {
     enable() {
+        this.initTranslations();
+        this._translator = {
+            t: s => this.gettext(s),
+            tn: (s, p, n) => this.ngettext(s, p, n),
+            tp: (ctx, s) => this.pgettext(ctx, s),
+        };
         this._tracker = new ResourceTracker();
         this._settings = this.getSettings();
         new ShellThemeService(this._tracker, 'focus');
 
         const storageService = new FocusStorageService(this._tracker);
         const dndService = new FocusDndService(this._tracker, this._settings);
-        const feedbackService = new FocusFeedbackService(this._settings);
+        const feedbackService = new FocusFeedbackService(this._settings, {
+            translator: this._translator,
+        });
         const dailyGoalService = new FocusDailyGoalService(this._tracker, this._settings, {
             onGoalReached: ({progress, locked}) => {
                 feedbackService.notifyDailyGoalReached(progress, {locked});

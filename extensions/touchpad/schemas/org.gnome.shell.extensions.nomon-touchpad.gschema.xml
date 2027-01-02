@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<schemalist>
+<schemalist gettext-domain="nomon-touchpad">
   <schema id="org.gnome.shell.extensions.nomon-touchpad" path="/org/gnome/shell/extensions/nomon-touchpad/">
     <key name="toggle-touchpad-shortcut" type="as">
       <default>['&lt;Super&gt;z']</default>

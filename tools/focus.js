@@ -23,6 +23,7 @@ import {
     getPhaseLabel,
     readFocusTimerConfig,
 } from '../shared/focusTimerLogic.js';
+import {initGtkGettext} from '../shared/gtkGettext.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {launchNomonManager} from '../shared/prefsBridge.js';
 import {ThemeConfigService} from '../shared/themeConfigService.js';
@@ -57,6 +58,16 @@ import {querySalahStateJson} from './focus/services/salahFocusBridgeClient.js';
 import {NomonFocusWindow} from './focus/ui/focusWindow.js';
 
 const FOCUS_SETTINGS_SCHEMA = 'org.gnome.shell.extensions.nomon-focus';
+
+function translateText(i18n, msg) {
+    return typeof i18n?.t === 'function' ? i18n.t(msg) : msg;
+}
+
+function translatePlural(i18n, singular, plural, count) {
+    return typeof i18n?.tn === 'function'
+        ? i18n.tn(singular, plural, count)
+        : (count === 1 ? singular : plural);
+}
 
 function resolveRepoRootDir() {
     try {
@@ -120,6 +131,11 @@ function loadFocusSettings() {
 export class NomonFocusApp {
     constructor() {
         this._tracker = new ResourceTracker();
+        this._i18n = initGtkGettext({
+            domain: 'nomon-focus',
+            rootDir: resolveRepoRootDir(),
+            moduleUrl: import.meta.url,
+        });
         this._window = null;
         this._dbus = null;
         this._localTimer = null;
@@ -571,9 +587,12 @@ export class NomonFocusApp {
                                     todaySessions,
                                     this._dailyGoalSessions
                                 );
-                                const noun = progress.target === 1 ? 'session' : 'sessions';
+                                const noun = translatePlural(this._i18n, 'session', 'sessions', progress.target);
                                 this._window?.showToast(
-                                    `Daily goal reached (${progress.completed} / ${progress.target} ${noun})`
+                                    translateText(this._i18n, 'Daily goal reached (%d / %d %s)')
+                                        .replace('%d', String(progress.completed))
+                                        .replace('%d', String(progress.target))
+                                        .replace('%s', noun)
                                 );
                             }
                         }
@@ -586,7 +605,10 @@ export class NomonFocusApp {
                 if (!this._isUsingDbus()) {
                     if (this._soundEnabled)
                         this._audio?.playCompletionChime();
-                    this._window?.showToast(`${getPhaseLabel(finishedPhase)} complete`);
+                    const phaseLabel = getPhaseLabel(finishedPhase, this._i18n);
+                    this._window?.showToast(
+                        translateText(this._i18n, '%s complete').replace('%s', phaseLabel)
+                    );
                 }
             },
         });
@@ -637,6 +659,7 @@ export class NomonFocusApp {
             application: this._app,
             tracker: this._tracker,
             iconSearchPath,
+            translator: this._i18n,
             callbacks: {
                 onToggle: tag => this._toggleTimer(tag),
                 onAcceptPrayerSuggestion: (minutes, tag) => this._acceptPrayerSuggestion(minutes, tag),
@@ -688,7 +711,7 @@ export class NomonFocusApp {
                 onSelectPreset: async presetId => {
                     const ok = await this._audio.setPreset(presetId);
                     if (!ok && presetId !== 'off' && !this._tracker.disposed)
-                        this._window?.showToast('GStreamer ambient audio is unavailable');
+                        this._window?.showToast(translateText(this._i18n, 'GStreamer ambient audio is unavailable'));
                     return ok;
                 },
                 onVolumeChanged: vol => {
@@ -793,7 +816,7 @@ export class NomonFocusApp {
             this._currentTimerStatus === FOCUS_STATUS.RUNNING ||
             this._currentTimerStatus === FOCUS_STATUS.PAUSED;
         if (changed && isActive)
-            this._window?.showToast('Durations saved — applies on next phase or reset');
+            this._window?.showToast(translateText(this._i18n, 'Durations saved — applies on next phase or reset'));
     }
 
     _readLocalTimerConfig() {
@@ -860,7 +883,7 @@ export class NomonFocusApp {
             shortBreakMin: values.shortBreakMin,
             longBreakMin: values.longBreakMin,
         });
-        this._window?.showToast('Focus setup saved');
+        this._window?.showToast(translateText(this._i18n, 'Focus setup saved'));
     }
 
     openSetupWizard() {

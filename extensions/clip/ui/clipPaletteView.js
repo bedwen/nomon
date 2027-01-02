@@ -206,6 +206,10 @@ export class ClipPaletteView {
     constructor(tracker, callbacks) {
         this._tracker = tracker;
         this._callbacks = callbacks;
+        const translator = callbacks?.translator ?? null;
+        this._t = typeof translator === 'function'
+            ? translator
+            : (typeof translator?.t === 'function' ? translator.t : s => s);
         this._rowScope = null;
         this._visible = false;
         this._items = [];
@@ -274,7 +278,7 @@ export class ClipPaletteView {
         });
         applyActorA11y(this._root, {
             role: Atk.Role.DIALOG,
-            name: 'Nomon Clipboard Palette',
+            name: this._t('Nomon Clipboard Palette'),
             canFocus: true,
         });
         this._root.set_pivot_point(0.5, 0.5);
@@ -288,21 +292,21 @@ export class ClipPaletteView {
 
         this._searchEntry = new St.Entry({
             style_class: 'nomon-clip-search',
-            hint_text: 'Search clipboard & snippets…',
+            hint_text: this._t('Search clipboard & snippets…'),
             can_focus: true,
             track_hover: true,
             x_expand: true,
         });
         applyActorA11y(this._searchEntry, {
             role: Atk.Role.ENTRY,
-            name: 'Clipboard search',
+            name: this._t('Clipboard search'),
             canFocus: true,
         });
         header.add_child(this._searchEntry);
 
         this._incognitoBtn = new St.Button({
             style_class: 'nomon-clip-icon-btn',
-            accessible_name: 'Toggle incognito mode',
+            accessible_name: this._t('Toggle incognito mode'),
             can_focus: true,
             reactive: true,
             y_align: Clutter.ActorAlign.CENTER,
@@ -313,7 +317,7 @@ export class ClipPaletteView {
         this._clearIcon = new St.Icon({icon_name: 'user-trash-symbolic', icon_size: 14});
         this._clearConfirmLabel = new St.Label({
             style_class: 'nomon-clip-clear-confirm-label',
-            text: 'Clear?',
+            text: this._t('Clear?'),
             visible: false,
             y_align: Clutter.ActorAlign.CENTER,
         });
@@ -327,7 +331,7 @@ export class ClipPaletteView {
 
         this._clearBtn = new St.Button({
             style_class: 'nomon-clip-icon-btn',
-            accessible_name: 'Clear unpinned items',
+            accessible_name: this._t('Clear unpinned items'),
             can_focus: true,
             reactive: true,
             y_align: Clutter.ActorAlign.CENTER,
@@ -344,7 +348,7 @@ export class ClipPaletteView {
         });
         this._incognitoBanner.add_child(new St.Label({
             style_class: 'nomon-clip-incognito-label',
-            text: 'Incognito active — new copies are not recorded',
+            text: this._t('Incognito active — new copies are not recorded'),
         }));
         this._root.add_child(this._incognitoBanner);
 
@@ -389,7 +393,7 @@ export class ClipPaletteView {
                 style_class: 'nomon-clip-chip',
                 accessible_name: `Filter by ${tab.label}`,
                 accessible_role: Atk.Role.PAGE_TAB,
-                label: tab.label,
+                label: this._t(tab.label),
                 can_focus: true,
                 track_hover: true,
                 toggle_mode: true,

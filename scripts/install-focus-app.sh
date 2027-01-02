@@ -9,8 +9,48 @@ ROOT_DIR="$(nomon_repo_root "${BASH_SOURCE[0]}")"
 MODE="${1:---install}"
 BIN_DIR="${NOMON_BIN_DIR:-${HOME}/.local/bin}"
 APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+LOCALE_DIR="${NOMON_LOCALE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/locale}"
+[[ "$LOCALE_DIR" != "/" ]] && LOCALE_DIR="${LOCALE_DIR%/}"
 WRAPPER_PATH="$BIN_DIR/nomon-focus"
 DESKTOP_PATH="$APP_DIR/local.nomon.Focus.desktop"
+FOCUS_PO_DIR="$ROOT_DIR/tools/focus/po"
+FOCUS_DOMAIN="nomon-focus"
+
+install_focus_translations() {
+    if [[ ! -d "$FOCUS_PO_DIR" ]] || ! compgen -G "$FOCUS_PO_DIR/*.po" > /dev/null; then
+        return 0
+    fi
+    if ! nomon_has_cmd msgfmt; then
+        nomon_log_warn "msgfmt not found; skipping Nomon Focus translation compilation."
+        return 0
+    fi
+
+    local po_file lang mo_dir
+    local LC_ALL=C
+    for po_file in "$FOCUS_PO_DIR"/*.po; do
+        [[ -f "$po_file" ]] || continue
+        lang="$(basename -- "$po_file" .po)"
+        if [[ -z "$lang" || "$lang" == *".."* || "$lang" == *"/"* || ! "$lang" =~ ^[A-Za-z0-9_@.-]+$ ]]; then
+            nomon_log_error "invalid locale filename in tools/focus/po/: $(basename -- "$po_file")"
+            return 1
+        fi
+        mo_dir="$LOCALE_DIR/$lang/LC_MESSAGES"
+        mkdir -p -- "$mo_dir"
+        msgfmt --output-file="$mo_dir/${FOCUS_DOMAIN}.mo" -- "$po_file"
+        echo "Installed locale catalog: $mo_dir/${FOCUS_DOMAIN}.mo"
+    done
+}
+
+uninstall_focus_translations() {
+    if [[ ! -d "$LOCALE_DIR" ]]; then
+        return 0
+    fi
+    local mo_file
+    while IFS= read -r -d '' mo_file; do
+        rm -f -- "$mo_file"
+        echo "Removed locale catalog: $mo_file"
+    done < <(find "$LOCALE_DIR" -path "*/LC_MESSAGES/${FOCUS_DOMAIN}.mo" -type f -print0 2>/dev/null)
+}
 
 case "$MODE" in
     --install)
@@ -28,11 +68,13 @@ case "$MODE" in
         if nomon_has_cmd update-desktop-database; then
             update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
         fi
+        install_focus_translations
         echo "Installed wrapper: $WRAPPER_PATH"
         echo "Installed desktop entry: $DESKTOP_PATH"
         ;;
     --uninstall)
         rm -f -- "$WRAPPER_PATH" "$DESKTOP_PATH"
+        uninstall_focus_translations
         if nomon_has_cmd update-desktop-database; then
             update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
         fi

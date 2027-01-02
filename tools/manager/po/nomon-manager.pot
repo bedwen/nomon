@@ -1,0 +1,1130 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the nomon-manager package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-manager\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-02 18:08+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
+
+#: tools/manager.js:463
+msgid "GNOME Software not found — update via your system package manager"
+msgstr ""
+
+#: tools/manager/ui/settings/clipSettingsPage.js:46
+msgid "Nomon Clip Settings"
+msgstr ""
+
+#: tools/manager/ui/settings/clipSettingsPage.js:61
+#: tools/manager/ui/settings/commandSettingsPage.js:47
+msgid "Shortcut"
+msgstr ""
+
+#: tools/manager/ui/settings/clipSettingsPage.js:62
+msgid "Configure the global keyboard shortcut for the clipboard palette."
+msgstr ""
+
+#: tools/manager/ui/settings/clipSettingsPage.js:68
+msgid "Toggle Clipboard Palette"
+msgstr ""
+
+#: tools/manager/ui/settings/clipSettingsPage.js:69
+msgid "Global shortcut to open or close the clipboard history palette."
+msgstr ""
+
+#: tools/manager/ui/settings/clipSettingsPage.js:80
+msgid "History &amp; Behavior"
+msgstr ""
+
+#: tools/manager/ui/settings/clipSettingsPage.js:81
+msgid ""
+"Configure clipboard history limits, local persistence, and paste behavior."
+msgstr ""
+
+#: tools/manager/ui/settings/commandSettingsPage.js:32
+msgid "Nomon Command Settings"
+msgstr ""
+
+#: tools/manager/ui/settings/commandSettingsPage.js:48
+msgid "Configure the global keyboard shortcut to open or close Nomon Command."
+msgstr ""
+
+#: tools/manager/ui/settings/commandSettingsPage.js:54
+msgid "Toggle Command Palette"
+msgstr ""
+
+#: tools/manager/ui/settings/commandSettingsPage.js:55
+msgid "Global shortcut to open or dismiss the keyboard command palette."
+msgstr ""
+
+#: tools/manager/ui/settings/commandSettingsPage.js:66
+msgid "Providers"
+msgstr ""
+
+#: tools/manager/ui/settings/commandSettingsPage.js:67
+msgid ""
+"Choose which offline built-in providers appear in command palette search "
+"results."
+msgstr ""
+
+#: tools/manager/ui/settings/fileSettingsPage.js:472
+msgid "General & Output"
+msgstr ""
+
+#: tools/manager/ui/settings/fileSettingsPage.js:473
+msgid "Custom Recipes"
+msgstr ""
+
+#: tools/manager/ui/settings/fileSettingsPage.js:474
+msgid "Limits & Integration"
+msgstr ""
+
+#: tools/manager/ui/settings/fileSettingsPage.js:484
+msgid "Trigger &amp; Shortcut"
+msgstr ""
+
+#: tools/manager/ui/settings/fileSettingsPage.js:485
+msgid "Configure how the radial file action wheel opens."
+msgstr ""
+
+#: tools/manager/ui/settings/fileSettingsPage.js:490
+msgid "Toggle Nomon File"
+msgstr ""
+
+#: tools/manager/ui/settings/fileSettingsPage.js:491
+msgid "Global keyboard shortcut to open or close the radial file action wheel."
+msgstr ""
+
+#: tools/manager/ui/settings/focusSettingsPage.js:74
+msgid "Timer & Appearance"
+msgstr ""
+
+#: tools/manager/ui/settings/focusSettingsPage.js:75
+msgid "Automation & Lockscreen"
+msgstr ""
+
+#: tools/manager/ui/settings/focusSettingsPage.js:76
+msgid "Integrations & Shortcut"
+msgstr ""
+
+#: tools/manager/ui/settings/focusSettingsPage.js:86
+msgid "Appearance &amp; Defaults"
+msgstr ""
+
+#: tools/manager/ui/settings/focusSettingsPage.js:87
+msgid ""
+"Choose how the live countdown appears alongside Nomon Island and set your "
+"default session tag."
+msgstr ""
+
+#: tools/manager/ui/settings/focusSettingsPage.js:91
+msgid "Island Display Mode"
+msgstr ""
+
+#: tools/manager/ui/settings/focusSettingsPage.js:92
+msgid ""
+"Show Focus as a separate companion capsule next to Nomon Island or "
+"integrated inline."
+msgstr ""
+
+#: tools/manager/ui/settings/index.js:79
+msgid "{name} Settings"
+msgstr ""
+
+#: tools/manager/ui/settings/islandSettingsPage.js:174
+msgid "Nomon Island Settings"
+msgstr ""
+
+#: tools/manager/ui/settings/islandSettingsPage.js:183
+msgid "Appearance & Behavior"
+msgstr ""
+
+#: tools/manager/ui/settings/islandSettingsPage.js:184
+msgid "Modules"
+msgstr ""
+
+#: tools/manager/ui/settings/islandSettingsPage.js:185
+msgid "Shortcuts"
+msgstr ""
+
+#: tools/manager/ui/settings/islandSettingsPage.js:195
+msgid "Appearance &amp; Motion"
+msgstr ""
+
+#: tools/manager/ui/settings/islandSettingsPage.js:196
+msgid ""
+"Customize resting layout, media glow color, shell menu palette, animation "
+"speed, and dimensions."
+msgstr ""
+
+#: tools/manager/ui/settings/islandSettingsPage.js:201
+msgid "Resting Mode"
+msgstr ""
+
+#: tools/manager/ui/settings/islandSettingsPage.js:202
+msgid "Choose how the compact pill rests along the top screen edge."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:58
+msgid "Nomon Salah Settings"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:84
+msgid "Standard (Shafi'i, Maliki, Hanbali)"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:85
+msgid "Hanafi"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:89
+msgid "Automatic (Recommended)"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:90
+msgid "Seventh of the Night"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:91
+msgid "Middle of the Night"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:92
+msgid "Angle-Based"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:93
+msgid "Nearest Latitude"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:94
+msgid "None (Standard Calculation)"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:98
+msgid "Nearest Minute"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:99
+msgid "Round Up"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:100
+msgid "Round Down"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:101
+msgid "Exact (No Rounding)"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:105
+msgid "Fajr Offset"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:106
+msgid "Sunrise Offset"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:107
+msgid "Dhuhr Offset"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:108
+msgid "Asr Offset"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:109
+msgid "Maghrib Offset"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:110
+msgid "Isha Offset"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:188
+msgid "iCalendar Files (*.ics)"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:193
+msgid "CSV Files (*.csv)"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:206
+msgid "Native file dialog is unavailable in this GTK version."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:210
+msgid "Export Monthly Timetable (.ics)"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:210
+msgid "Export Monthly Timetable (.csv)"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:273
+#: shared/salah/hijriCalendar.js:58
+msgid "AH"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:298
+#: tools/manager/ui/settings/salahSettingsPage.js:644
+#: tools/manager/ui/settings/salahSettingsPage.js:670
+msgid "Monthly Prayer Timetable"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:309
+#: tools/manager/ui/settings/salahSettingsPage.js:312
+msgid "Previous Month"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:312
+msgid "Show prayer times for the previous month"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:315
+msgid "Today"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:317
+msgid "Jump to Current Month"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:324
+#: tools/manager/ui/settings/salahSettingsPage.js:327
+msgid "Next Month"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:327
+msgid "Show prayer times for the next month"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:337
+msgid "Export .ics"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:339
+msgid "Export this month as an offline iCalendar (.ics) file"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:344
+msgid "Export .csv"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:346
+msgid "Export this month as an offline CSV (.csv) spreadsheet"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:422
+#: tools/manager/ui/settings/salahSettingsPage.js:425
+#: tools/manager/ui/settings/salahSettingsPage.js:1092
+msgid "Location Not Configured"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:426
+msgid ""
+"Select a city or apply valid coordinates to generate a monthly prayer "
+"timetable."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:451
+msgid "Unable to Calculate Timetable"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:565
+msgid "Exported {month} timetable to {file}"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:573
+msgid "Failed to export timetable: {error}"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:732
+msgid "Location & Times"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:733
+msgid "Calculation & Offsets"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:734
+msgid "Notifications & Silent"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:744
+msgid "Offline Privacy &amp; Accuracy"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:747
+msgid "Calculated Locally on Your Device"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:748
+msgid ""
+"Prayer times are calculated offline with no internet access and no automatic "
+"location tracking. Times may differ by 1–2 minutes from local mosque "
+"timetables."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:759
+msgid "Technical & Calculation Details"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:760
+msgid "Astronomical model, twilight rules, and calendar notes."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:765
+msgid "Solar Position Model"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:766
+msgid ""
+"Uses offline Jean Meeus astronomical algorithms (solar coordinates, equation "
+"of time, and rise/set transit) with zero network requests."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:771
+msgid "Twilight & High-Latitude Fallbacks"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:772
+msgid ""
+"Calculation methods define Fajr and Isha twilight depression angles. "
+"Automatic mode uses Seventh of the Night above 48° and Middle of the Night "
+"otherwise; Angle-Based uses angle / 60 and Nearest Latitude clamps at 48.5°."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:777
+msgid "Elevation, Asr & Calendar Notes"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:778
+msgid ""
+"Elevation adjusts sunrise and sunset horizon dip only. Asr uses 1x "
+"(Standard) or 2x (Hanafi) shadow length, and Hijri dates use a tabular "
+"calendar with optional -1 to +1 day adjustment."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:790
+msgid "Location"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:791
+msgid ""
+"Pick a built-in city or enter custom coordinates. Your location stays on "
+"this device."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:803
+msgid "City"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:804
+msgid "Search built-in world cities or select Custom Coordinates."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:816
+msgid "Enable Prayer Time Calculation"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:825
+msgid "Latitude (-90 to +90, positive North)"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:831
+msgid "Longitude (-180 to +180, positive East)"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:838
+msgid "Apply Coordinates"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:839
+msgid "Enter valid decimal degrees and click Apply to save."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:843
+msgid "Apply"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:926
+msgid "Enter non-zero coordinates and click Apply to enable calculation."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:929
+msgid "Unsaved coordinate changes — click Apply to save."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:932
+msgid "Coordinates are saved."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1077
+msgid "Elevation (Meters)"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1078
+msgid "Height above sea level used to adjust sunrise and sunset times."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1087
+msgid "Today's Prayer Times Preview"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1088
+msgid "Calculated offline for today using your saved location and settings."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1093
+msgid ""
+"Select a city or apply valid coordinates above to preview today's prayer "
+"times."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1124
+msgid "Monthly Timetable"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1125
+msgid "Preview full-month prayer times and export offline to .ics or .csv."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1130
+msgid "View Timetable"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1233
+msgid "Calculation &amp; Calendar"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1234
+msgid "All calculation methods are available equally as neutral presets."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1255
+msgid "Calculation Method"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1255
+msgid "Regional convention used to calculate daily prayer times."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1256
+msgid "Asr Calculation"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1256
+msgid "School of thought used for Asr prayer time."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1257
+msgid "High-Latitude Adjustment"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1257
+msgid "Method used during long summer days at northern or southern latitudes."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1258
+msgid "Time Rounding"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1258
+msgid "How calculated times are rounded to displayed minutes."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1263
+msgid "Hijri Date Adjustment (Days)"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1264
+msgid "Shift the displayed Hijri date by -1 to +1 day to match local sighting."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1272
+msgid "Reminders &amp; Notifications"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1273
+msgid "Receive local desktop alerts before prayer times begin."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1280
+msgid "Reminder Lead Time (min)"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1281
+msgid "Notify this many minutes before the prayer begins (default: 15)."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1286
+msgid "Pre-Prayer Reminder"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1287
+msgid "Send a notification before each of the five daily prayers."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1298
+msgid "Notify at Prayer Time"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1299
+msgid "Send a notification when the prayer time starts."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1305
+msgid "Notification Sound"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1306
+msgid "Play the system completion sound alongside alerts."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1319
+msgid "Silent Prayer Mode"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1320
+msgid ""
+"Optional automatic audio muting during prayer times. Disabled by default."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1327
+msgid "Silent Mode Duration (min)"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1328
+msgid ""
+"Automatically restore audio after this duration unless you unmute manually."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1334
+msgid "Pause Active Media"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1335
+msgid "Send pause to playing MPRIS media players when silent mode activates."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1341
+msgid "Enable Silent Prayer Mode"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1342
+msgid ""
+"Mute system output audio when a prayer time begins (with 1-click Unmute Now)."
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1363
+msgid "Fine-Tuning Offsets (min)"
+msgstr ""
+
+#: tools/manager/ui/settings/salahSettingsPage.js:1364
+msgid ""
+"Add manual minute adjustments (-30 to +30) to align with a local timetable."
+msgstr ""
+
+#: tools/manager/ui/settings/settingsHelpers.js:757
+msgid "{name} Settings Unavailable"
+msgstr ""
+
+#: tools/manager/ui/settings/settingsHelpers.js:758
+msgid "Install this extension to edit its settings directly in Nomon Manager."
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:382
+msgid "Optional — install {pkg}"
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:397
+msgid "installed"
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:411
+msgid "Update available: {from} → {to} ({pkg})"
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:433
+msgid "Version {version} is below recommended {min}+"
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:453
+msgid "Up to date ({binary} {version})"
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:456
+msgid "Available ({binary})"
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:491
+msgid "{items} +{count} more"
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:496
+msgid "Nomon File: CLI Updates Available"
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:497
+msgid ""
+"Update {tools} via Software Updates or your package manager to stay "
+"protected."
+msgstr ""
+
+#: shared/prefsBridge.js:257
+msgid ""
+"Nomon Manager could not be found. Launch it with \"make ui\" from the Nomon "
+"repository or install nomon-manager in ~/.local/bin."
+msgstr ""
+
+#: shared/prefsBridge.js:269
+msgid "Could not launch Nomon Manager: {error}"
+msgstr ""
+
+#: shared/prefsBridge.js:346
+msgid "Enabled {name}"
+msgstr ""
+
+#: shared/prefsBridge.js:436
+msgid "Open in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:442
+msgid "Open {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:483
+msgid "Opening Nomon Manager…"
+msgstr ""
+
+#: shared/prefsBridge.js:491
+msgid "Opened in Nomon Manager."
+msgstr ""
+
+#: shared/prefsBridge.js:493
+msgid "Opened {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:498 shared/prefsBridge.js:510
+msgid ""
+"Nomon Manager is unavailable. Run \"make ui\" from the Nomon repository to "
+"edit these settings."
+msgstr ""
+
+#: shared/prefsBridge.js:501
+msgid "Nomon Manager not found"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:15
+msgid "Muharram"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:16
+msgid "Safar"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:17
+msgid "Rabi al-Awwal"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:18
+msgid "Rabi al-Thani"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:19
+msgid "Jumada al-Ula"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:20
+msgid "Jumada al-Thani"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:21
+msgid "Rajab"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:22
+msgid "Shaban"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:23
+msgid "Ramadan"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:24
+msgid "Shawwal"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:25
+msgid "Dhu al-Qadah"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:26
+msgid "Dhu al-Hijjah"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:30
+msgid "Sun"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:30
+msgid "Mon"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:30
+msgid "Tue"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:30
+msgid "Wed"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:30
+msgid "Thu"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:30
+msgid "Fri"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:30
+msgid "Sat"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:34
+msgid "Jan"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:34
+msgid "Feb"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:34
+msgid "Mar"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:34
+msgid "Apr"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:34 shared/salah/hijriCalendar.js:86
+msgctxt "month-short"
+msgid "May"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:34
+msgid "Jun"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:35
+msgid "Jul"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:35
+msgid "Aug"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:35
+msgid "Sep"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:35
+msgid "Oct"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:35
+msgid "Nov"
+msgstr ""
+
+#: shared/salah/hijriCalendar.js:35
+msgid "Dec"
+msgstr ""
+
+#. Translators: Hijri date format. Keep {day}, {month}, {year}, and {era} placeholders.
+#: shared/salah/hijriCalendar.js:60
+msgid "{day} {month} {year} {era}"
+msgstr ""
+
+#. Translators: Concise Gregorian date format. Keep {weekday}, {day}, {month}, and {year} placeholders.
+#: shared/salah/hijriCalendar.js:89
+msgid "{weekday}, {day} {month} {year}"
+msgstr ""
+
+#: shared/salah/salahCityPresets.js:14
+msgid "Custom Coordinates"
+msgstr ""
+
+#: shared/salah/salahCoordinatesLogic.js:76
+msgid ""
+"Select a city or apply valid non-zero coordinates below to enable prayer "
+"time calculation."
+msgstr ""
+
+#: shared/salah/salahCoordinatesLogic.js:84
+msgid "Calculate offline prayer times and reminders for your saved location."
+msgstr ""
+
+#: shared/salah/salahCoordinatesLogic.js:101
+#: shared/salah/salahCoordinatesLogic.js:110
+msgid "{label} is required."
+msgstr ""
+
+#: shared/salah/salahCoordinatesLogic.js:118
+msgid "{label} must be a valid decimal number."
+msgstr ""
+
+#: shared/salah/salahCoordinatesLogic.js:127
+msgid "{label} must be a finite number."
+msgstr ""
+
+#: shared/salah/salahCoordinatesLogic.js:135
+msgid "{label} must be between {min} and {max}."
+msgstr ""
+
+#: shared/salah/salahCoordinatesLogic.js:159
+msgid "Latitude"
+msgstr ""
+
+#: shared/salah/salahCoordinatesLogic.js:165
+msgid "Longitude"
+msgstr ""
+
+#: shared/salah/salahFormatLogic.js:51
+msgid "PM"
+msgstr ""
+
+#: shared/salah/salahFormatLogic.js:51
+msgid "AM"
+msgstr ""
+
+#. Translators: 12-hour clock time format. Keep {time} and {period} placeholders.
+#: shared/salah/salahFormatLogic.js:54
+msgid "{time} {period}"
+msgstr ""
+
+#: shared/salah/salahMethods.js:43
+msgid "Muslim World League"
+msgstr ""
+
+#: shared/salah/salahMethods.js:53
+msgid "Islamic Society of North America"
+msgstr ""
+
+#: shared/salah/salahMethods.js:63
+msgid "Egyptian General Authority of Survey"
+msgstr ""
+
+#: shared/salah/salahMethods.js:73
+msgid "Umm al-Qura University"
+msgstr ""
+
+#: shared/salah/salahMethods.js:83
+msgid "University of Islamic Sciences, Karachi"
+msgstr ""
+
+#: shared/salah/salahMethods.js:93
+msgid "Institute of Geophysics, University of Tehran"
+msgstr ""
+
+#: shared/salah/salahMethods.js:103
+msgid "Presidency of Religious Affairs (Diyanet)"
+msgstr ""
+
+#: shared/salah/salahMethods.js:113
+msgid "Majlis Ugama Islam Singapura (MUIS)"
+msgstr ""
+
+#: shared/salah/salahMethods.js:123
+msgid "Department of Islamic Development Malaysia (JAKIM)"
+msgstr ""
+
+#: shared/salah/salahMethods.js:133
+msgid "Dubai / UAE"
+msgstr ""
+
+#: shared/salah/salahMethods.js:143
+msgid "Gulf Region"
+msgstr ""
+
+#: shared/salah/salahMethods.js:153
+msgid "Qatar"
+msgstr ""
+
+#: shared/salah/salahMethods.js:163
+msgid "Kuwait"
+msgstr ""
+
+#: shared/salah/salahMethods.js:173
+msgid "Union of Islamic Organizations of France (12 deg)"
+msgstr ""
+
+#: shared/salah/salahReminderLogic.js:22
+#: shared/salah/timetableExportLogic.js:25
+msgid "Fajr"
+msgstr ""
+
+#: shared/salah/salahReminderLogic.js:23
+#: shared/salah/timetableExportLogic.js:26
+msgid "Sunrise"
+msgstr ""
+
+#: shared/salah/salahReminderLogic.js:24
+#: shared/salah/timetableExportLogic.js:27
+msgid "Dhuhr"
+msgstr ""
+
+#: shared/salah/salahReminderLogic.js:25
+#: shared/salah/timetableExportLogic.js:28
+msgid "Asr"
+msgstr ""
+
+#: shared/salah/salahReminderLogic.js:26
+#: shared/salah/timetableExportLogic.js:29
+msgid "Maghrib"
+msgstr ""
+
+#: shared/salah/salahReminderLogic.js:27
+#: shared/salah/timetableExportLogic.js:30
+msgid "Isha"
+msgstr ""
+
+#: shared/salah/salahReminderLogic.js:92
+msgid "{prayer} in {minutes} minute"
+msgid_plural "{prayer} in {minutes} min"
+msgstr[0] ""
+msgstr[1] ""
+
+#: shared/salah/salahReminderLogic.js:104
+msgid "{prayer} prayer begins at {time}."
+msgstr ""
+
+#: shared/salah/salahReminderLogic.js:122
+msgid "{prayer} Prayer Time"
+msgstr ""
+
+#: shared/salah/salahReminderLogic.js:124
+msgid "It is now time for {prayer} ({time})."
+msgstr ""
+
+#: shared/salah/timetableExportLogic.js:23
+msgid "Date"
+msgstr ""
+
+#: shared/salah/timetableExportLogic.js:24
+msgid "Hijri"
+msgstr ""
+
+#: shared/salah/timetableExportLogic.js:37
+msgid "January"
+msgstr ""
+
+#: shared/salah/timetableExportLogic.js:38
+msgid "February"
+msgstr ""
+
+#: shared/salah/timetableExportLogic.js:39
+msgid "March"
+msgstr ""
+
+#: shared/salah/timetableExportLogic.js:40
+msgid "April"
+msgstr ""
+
+#: shared/salah/timetableExportLogic.js:41
+#: shared/salah/timetableExportLogic.js:98
+msgctxt "month-long"
+msgid "May"
+msgstr ""
+
+#: shared/salah/timetableExportLogic.js:42
+msgid "June"
+msgstr ""
+
+#: shared/salah/timetableExportLogic.js:43
+msgid "July"
+msgstr ""
+
+#: shared/salah/timetableExportLogic.js:44
+msgid "August"
+msgstr ""
+
+#: shared/salah/timetableExportLogic.js:45
+msgid "September"
+msgstr ""
+
+#: shared/salah/timetableExportLogic.js:46
+msgid "October"
+msgstr ""
+
+#: shared/salah/timetableExportLogic.js:47
+msgid "November"
+msgstr ""
+
+#: shared/salah/timetableExportLogic.js:48
+msgid "December"
+msgstr ""
+
+#. Translators: Month and year heading format. Keep {month} and {year} placeholders.
+#: shared/salah/timetableExportLogic.js:101
+msgid "{month} {year}"
+msgstr ""
+
+#: shared/salah/timetableExportLogic.js:416
+msgid "Nomon Salah Prayer Times"
+msgstr ""
+
+#: shared/shortcutConflictLogic.js:327
+msgid "Conflicts with {items}"
+msgstr ""
+
+#: shared/shortcutPrefs.js:255
+msgid "Set Shortcut"
+msgstr ""
+
+#: shared/shortcutPrefs.js:272
+msgid "Press the new key combination, Backspace to clear, or Esc to cancel."
+msgstr ""
+
+#: shared/shortcutPrefs.js:282 shared/shortcutPrefs.js:433
+msgid "Disabled"
+msgstr ""
+
+#: shared/shortcutPrefs.js:289
+msgid ""
+"Include a modifier key (Super, Ctrl, or Alt) or use a function key (F1–F35)."
+msgstr ""
+
+#: shared/shortcutPrefs.js:298
+msgid "Cancel"
+msgstr ""
+
+#: shared/shortcutPrefs.js:340
+msgid "Add a modifier key (Super, Ctrl, or Alt) or choose a function key."
+msgstr ""
+
+#: shared/shortcutPrefs.js:393
+msgid "Set"
+msgstr ""
+
+#: shared/shortcutPrefs.js:396
+msgid "Capture a new shortcut for {title}"
+msgstr ""
+
+#: shared/shortcutPrefs.js:403
+msgid "Reset {title} to default"
+msgstr ""
+
+#: shared/shortcutPrefs.js:412
+msgid "Disable {title}"
+msgstr ""

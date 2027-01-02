@@ -32,6 +32,7 @@ import {
     FOCUS_STATUS,
     getPhaseLabel,
 } from '../../../shared/focusTimerLogic.js';
+import {normalizeTranslator} from '../../../shared/gtkGettext.js';
 import {
     DAILY_GOAL_MAX,
     DAILY_GOAL_MIN,
@@ -104,9 +105,11 @@ function isFileDialogCancelled(err) {
 }
 
 export class NomonFocusWindow {
-    constructor({application, tracker, iconSearchPath = null, callbacks = {}}) {
+    constructor({application, tracker, iconSearchPath = null, callbacks = {}, translator = null}) {
         this._tracker = tracker;
         this._callbacks = callbacks;
+        this._translator = normalizeTranslator(translator);
+        const t = this._translator.t;
         this._iconSearchPath = iconSearchPath;
         this._iconName = application?.application_id || DEFAULT_APP_ICON_NAME;
         this._sessions = [];
@@ -180,7 +183,7 @@ export class NomonFocusWindow {
 
         this._window = new Adw.ApplicationWindow({
             application,
-            title: 'Nomon Focus',
+            title: t('Nomon Focus'),
             default_width: 520,
             default_height: 700,
             width_request: 420,
@@ -227,15 +230,15 @@ export class NomonFocusWindow {
         }
 
         const appMenu = new Gio.Menu();
-        appMenu.append('Run Setup Wizard', 'app.open-setup');
-        appMenu.append('Open Full Settings in Manager', 'app.open-manager-settings');
+        appMenu.append(t('Run Setup Wizard'), 'app.open-setup');
+        appMenu.append(t('Open Full Settings in Manager'), 'app.open-manager-settings');
         const menuBtn = new Gtk.MenuButton({
             icon_name: 'open-menu-symbolic',
-            tooltip_text: 'Main Menu',
+            tooltip_text: t('Main Menu'),
             primary: true,
             menu_model: appMenu,
         });
-        menuBtn.update_property([Gtk.AccessibleProperty.LABEL], ['Main menu']);
+        menuBtn.update_property([Gtk.AccessibleProperty.LABEL], [t('Main menu')]);
         this._mainMenuBtn = menuBtn;
         headerBar.pack_end(menuBtn);
 
@@ -249,8 +252,8 @@ export class NomonFocusWindow {
             css_classes: ['nomon-focus-banner-row'],
         });
         this._handoffBanner = new Adw.Banner({
-            title: 'Shell timer is ready',
-            button_label: 'Switch to Shell',
+            title: t('Shell timer is ready'),
+            button_label: t('Switch to Shell'),
             revealed: false,
             use_markup: false,
             hexpand: true,
@@ -260,12 +263,12 @@ export class NomonFocusWindow {
             this._callbacks.onSwitchToShellTimer?.();
         });
         const keepLocalBtn = new Gtk.Button({
-            label: 'Keep Local',
+            label: t('Keep Local'),
             valign: Gtk.Align.CENTER,
-            tooltip_text: 'Keep local timer running without switching to Shell',
+            tooltip_text: t('Keep local timer running without switching to Shell'),
             css_classes: ['flat', 'nomon-focus-banner-secondary-btn'],
         });
-        keepLocalBtn.update_property([Gtk.AccessibleProperty.LABEL], ['Keep local timer running']);
+        keepLocalBtn.update_property([Gtk.AccessibleProperty.LABEL], [t('Keep local timer running')]);
         this._tracker.connect(keepLocalBtn, 'clicked', () => {
             this._callbacks.onKeepLocalTimer?.();
         });
@@ -277,16 +280,16 @@ export class NomonFocusWindow {
         const statsPage = this._buildStatsPage();
 
         if (typeof this._stack.add_titled_with_icon === 'function') {
-            this._stack.add_titled_with_icon(timerPage, 'timer', 'Timer', 'alarm-symbolic');
+            this._stack.add_titled_with_icon(timerPage, 'timer', t('Timer'), 'alarm-symbolic');
             this._stack.add_titled_with_icon(
                 statsPage,
                 'stats',
-                'Statistics',
+                t('Statistics'),
                 'view-grid-symbolic'
             );
         } else {
-            this._stack.add_titled(timerPage, 'timer', 'Timer');
-            this._stack.add_titled(statsPage, 'stats', 'Statistics');
+            this._stack.add_titled(timerPage, 'timer', t('Timer'));
+            this._stack.add_titled(statsPage, 'stats', t('Statistics'));
         }
 
         this._tracker.connect(this._stack, 'notify::visible-child-name', () => {
@@ -322,35 +325,36 @@ export class NomonFocusWindow {
         if (!this._syncIndicatorBox || !this._syncIndicatorLabel)
             return;
 
+        const t = this._translator.t;
         this._syncIndicatorBox.remove_css_class('nomon-focus-sync-synced');
         this._syncIndicatorBox.remove_css_class('nomon-focus-sync-local');
         this._syncIndicatorBox.remove_css_class('nomon-focus-sync-pending');
 
         if (mode === 'synced') {
             this._syncIndicatorBox.add_css_class('nomon-focus-sync-synced');
-            this._syncIndicatorLabel.set_label('Synced');
-            this._syncIndicatorBox.set_tooltip_text('Synced with GNOME Shell Focus extension');
+            this._syncIndicatorLabel.set_label(t('Synced'));
+            this._syncIndicatorBox.set_tooltip_text(t('Synced with GNOME Shell Focus extension'));
             this._syncIndicatorBox.update_property(
                 [Gtk.AccessibleProperty.LABEL],
-                ['Timer synced with GNOME Shell extension']
+                [t('Timer synced with GNOME Shell extension')]
             );
         } else if (mode === 'pending') {
             this._syncIndicatorBox.add_css_class('nomon-focus-sync-pending');
-            this._syncIndicatorLabel.set_label('Local');
+            this._syncIndicatorLabel.set_label(t('Local'));
             this._syncIndicatorBox.set_tooltip_text(
-                'Running local timer while GNOME Shell extension is available'
+                t('Running local timer while GNOME Shell extension is available')
             );
             this._syncIndicatorBox.update_property(
                 [Gtk.AccessibleProperty.LABEL],
-                ['Running local timer while GNOME Shell extension is available']
+                [t('Running local timer while GNOME Shell extension is available')]
             );
         } else {
             this._syncIndicatorBox.add_css_class('nomon-focus-sync-local');
-            this._syncIndicatorLabel.set_label('Local');
-            this._syncIndicatorBox.set_tooltip_text('Running locally (Shell extension not connected)');
+            this._syncIndicatorLabel.set_label(t('Local'));
+            this._syncIndicatorBox.set_tooltip_text(t('Running locally (Shell extension not connected)'));
             this._syncIndicatorBox.update_property(
                 [Gtk.AccessibleProperty.LABEL],
-                ['Running local timer without Shell extension']
+                [t('Running local timer without Shell extension')]
             );
         }
     }
@@ -556,14 +560,15 @@ export class NomonFocusWindow {
             return;
         }
 
+        const t = this._translator.t;
         const dialog = new Adw.AlertDialog({
-            heading: 'Active Timer Running',
-            body: 'Closing Nomon Focus will stop your local timer session. Close anyway?',
+            heading: t('Active Timer Running'),
+            body: t('Closing Nomon Focus will stop your local timer session. Close anyway?'),
             default_response: 'cancel',
             close_response: 'cancel',
         });
-        dialog.add_response('cancel', 'Keep Running');
-        dialog.add_response('close', 'Close Window');
+        dialog.add_response('cancel', t('Keep Running'));
+        dialog.add_response('close', t('Close Window'));
         if (Adw.ResponseAppearance?.DESTRUCTIVE !== undefined)
             dialog.set_response_appearance('close', Adw.ResponseAppearance.DESTRUCTIVE);
 
@@ -618,6 +623,7 @@ export class NomonFocusWindow {
             initialValues,
             shellConnected,
             hasSettings,
+            translator: this._translator,
             onComplete,
             onSkip,
             onClosed: () => {
@@ -664,6 +670,7 @@ export class NomonFocusWindow {
     }
 
     _buildTimerPage() {
+        const t = this._translator.t;
         const pageBox = new Gtk.Box({
             orientation: Gtk.Orientation.VERTICAL,
             vexpand: true,
@@ -677,8 +684,8 @@ export class NomonFocusWindow {
             css_classes: ['nomon-focus-banner-row'],
         });
         this._firstRunBanner = new Adw.Banner({
-            title: 'Set up focus durations and alerts',
-            button_label: 'Customize',
+            title: t('Set up focus durations and alerts'),
+            button_label: t('Customize'),
             revealed: false,
             use_markup: false,
             hexpand: true,
@@ -727,11 +734,12 @@ export class NomonFocusWindow {
             css_classes: ['nomon-focus-phase-bar'],
         });
         for (const phase of [FOCUS_PHASES.FOCUS, FOCUS_PHASES.SHORT_BREAK, FOCUS_PHASES.LONG_BREAK]) {
+            const phaseLabel = getPhaseLabel(phase, this._translator);
             const btn = new Gtk.Button({
-                label: getPhaseLabel(phase),
+                label: phaseLabel,
                 css_classes: ['nomon-focus-chip'],
             });
-            setAccessibleLabel(btn, `${getPhaseLabel(phase)} phase`);
+            setAccessibleLabel(btn, `${phaseLabel} phase`);
             setAccessiblePressed(btn, phase === FOCUS_PHASES.FOCUS);
             this._tracker.connect(btn, 'clicked', () => this._callbacks.onSetPhase?.(phase));
             this._phaseButtons.set(phase, btn);
@@ -752,15 +760,15 @@ export class NomonFocusWindow {
 
         this._stopBtn = new Gtk.Button({
             icon_name: 'media-playback-stop-symbolic',
-            tooltip_text: 'Reset Timer',
+            tooltip_text: t('Reset Timer'),
             css_classes: ['nomon-focus-secondary-btn'],
         });
-        setButtonAccessibleLabel(this._stopBtn, 'Reset timer', 'Reset Timer');
+        setButtonAccessibleLabel(this._stopBtn, t('Reset timer'), t('Reset Timer'));
         this._tracker.connect(this._stopBtn, 'clicked', () => this._callbacks.onStop?.());
         controlsRow.append(this._stopBtn);
 
         this._toggleBtn = new Gtk.Button({
-            label: 'Start Focus',
+            label: t('Start Focus'),
             css_classes: ['nomon-focus-primary-btn'],
         });
         this._tracker.connect(this._toggleBtn, 'clicked', () => {
@@ -770,14 +778,14 @@ export class NomonFocusWindow {
 
         this._extendBtn = new Gtk.Button({
             label: '+5m',
-            tooltip_text: 'Extend Session by 5 Minutes',
+            tooltip_text: t('Extend Session by 5 Minutes'),
             css_classes: ['nomon-focus-secondary-btn', 'nomon-focus-extend-btn'],
             visible: false,
             sensitive: false,
         });
         this._extendBtn.update_property(
             [Gtk.AccessibleProperty.LABEL],
-            ['Extend active session by 5 minutes']
+            [t('Extend active session by 5 minutes')]
         );
         this._tracker.connect(this._extendBtn, 'clicked', () => {
             this._callbacks.onExtend?.(300);
@@ -786,19 +794,19 @@ export class NomonFocusWindow {
 
         this._skipBtn = new Gtk.Button({
             icon_name: 'media-skip-forward-symbolic',
-            tooltip_text: 'Skip Phase',
+            tooltip_text: t('Skip Phase'),
             css_classes: ['nomon-focus-secondary-btn'],
         });
-        setButtonAccessibleLabel(this._skipBtn, 'Skip phase', 'Skip Phase');
+        setButtonAccessibleLabel(this._skipBtn, t('Skip phase'), t('Skip Phase'));
         this._tracker.connect(this._skipBtn, 'clicked', () => this._callbacks.onSkip?.());
         controlsRow.append(this._skipBtn);
 
         this._soundBtn = new Gtk.Button({
             icon_name: 'audio-volume-muted-symbolic',
-            tooltip_text: 'Enable Completion Sound',
+            tooltip_text: t('Enable Completion Sound'),
             css_classes: ['nomon-focus-secondary-btn', 'nomon-focus-sound-muted'],
         });
-        this._soundBtn.update_property([Gtk.AccessibleProperty.LABEL], ['Enable completion sound']);
+        this._soundBtn.update_property([Gtk.AccessibleProperty.LABEL], [t('Enable completion sound')]);
         this._tracker.connect(this._soundBtn, 'clicked', () => {
             this._callbacks.onToggleSound?.(!this._soundEnabled);
         });
@@ -1215,6 +1223,7 @@ export class NomonFocusWindow {
     }
 
     _buildStatsPage() {
+        const t = this._translator.t;
         const scroller = new Gtk.ScrolledWindow({
             hscrollbar_policy: Gtk.PolicyType.NEVER,
         });
@@ -1235,7 +1244,7 @@ export class NomonFocusWindow {
             valign: Gtk.Align.CENTER,
         });
         statsHeader.append(new Gtk.Label({
-            label: 'Overview',
+            label: t('Overview'),
             xalign: 0,
             hexpand: true,
             css_classes: ['nomon-focus-section-title'],
@@ -1284,10 +1293,10 @@ export class NomonFocusWindow {
             row_spacing: 10,
             column_homogeneous: true,
         });
-        this._kpiToday = this._createKpiCard('Today');
-        this._kpiTotal = this._createKpiCard('Sessions');
-        this._kpiStreak = this._createKpiCard('Current Streak');
-        this._kpiBest = this._createKpiCard('Best Streak');
+        this._kpiToday = this._createKpiCard(t('Today'));
+        this._kpiTotal = this._createKpiCard(t('Sessions'));
+        this._kpiStreak = this._createKpiCard(t('Current Streak'));
+        this._kpiBest = this._createKpiCard(t('Best Streak'));
 
         kpiGrid.attach(this._kpiToday.box, 0, 0, 1, 1);
         kpiGrid.attach(this._kpiTotal.box, 1, 0, 1, 1);
@@ -1994,15 +2003,16 @@ export class NomonFocusWindow {
         this._lastState = state;
         this._ring.updateState(state);
 
+        const t = this._translator.t;
         const isRunning = state.status === FOCUS_STATUS.RUNNING;
         const isPaused = state.status === FOCUS_STATUS.PAUSED;
         const isActive = isRunning || isPaused;
         if (isRunning)
-            this._toggleBtn.set_label('Pause');
+            this._toggleBtn.set_label(t('Pause'));
         else if (isPaused)
-            this._toggleBtn.set_label('Resume');
+            this._toggleBtn.set_label(t('Resume'));
         else
-            this._toggleBtn.set_label(`Start ${getPhaseLabel(state.phase)}`);
+            this._toggleBtn.set_label(t('Start %s').replace('%s', getPhaseLabel(state.phase, this._translator)));
 
         this._stopBtn.set_sensitive(isActive);
         this._extendBtn.set_visible(isActive);
@@ -2031,14 +2041,15 @@ export class NomonFocusWindow {
         if (!this._soundBtn)
             return;
 
+        const t = this._translator.t;
         this._soundBtn.set_icon_name(
             next ? 'audio-volume-high-symbolic' : 'audio-volume-muted-symbolic'
         );
-        const label = next ? 'Mute completion sound' : 'Enable completion sound';
+        const label = next ? t('Mute completion sound') : t('Enable completion sound');
         setButtonAccessibleLabel(
             this._soundBtn,
             label,
-            next ? 'Mute Completion Sound' : 'Enable Completion Sound'
+            next ? t('Mute Completion Sound') : t('Enable Completion Sound')
         );
         if (next)
             this._soundBtn.remove_css_class('nomon-focus-sound-muted');

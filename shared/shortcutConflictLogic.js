@@ -308,18 +308,23 @@ export function findShortcutConflicts(localBindings = [], externalBindings = [])
  * plain-language warning string suitable for UI subtitles.
  *
  * @param {Array<{type: 'internal'|'system', label: string, source?: string}>} conflictList
+ * @param {((text: string) => string)|{t?: (text: string) => string}|null} [t=null]
  * @returns {string}
  */
-export function formatShortcutConflictSummary(conflictList = []) {
+export function formatShortcutConflictSummary(conflictList = [], t = null) {
     if (!Array.isArray(conflictList) || conflictList.length === 0)
         return '';
+
+    const translate = typeof t === 'function'
+        ? t
+        : (typeof t?.t === 'function' ? t.t : (s => s));
 
     const descriptions = conflictList.map(item => {
         if (item.type === 'internal')
             return item.label;
         return item.source ? `${item.source}: ${item.label}` : item.label;
     });
-    return `Conflicts with ${descriptions.join(', ')}`;
+    return translate('Conflicts with {items}').replace('{items}', descriptions.join(', '));
 }
 
 /**

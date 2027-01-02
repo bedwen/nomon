@@ -777,6 +777,36 @@ export function resolveEffectiveTheme({
  * @param {object|null|undefined} themeState
  * @returns {string}
  */
+/**
+ * Returns the localized label for an accent preset id (or the preset id if unknown).
+ *
+ * @param {string} id
+ * @param {((text: string) => string)|{t?: (text: string) => string}|null} [t=null]
+ * @returns {string}
+ */
+export function getAccentPresetLabel(id, t = null) {
+    const translate = typeof t === 'function'
+        ? t
+        : (typeof t?.t === 'function' ? t.t : (s => s));
+    const preset = ACCENT_PRESET_MAP.get(id);
+    return translate(preset ? preset.label : String(id ?? ''));
+}
+
+/**
+ * Returns the localized label for a surface preset id (or the preset id if unknown).
+ *
+ * @param {string} id
+ * @param {((text: string) => string)|{t?: (text: string) => string}|null} [t=null]
+ * @returns {string}
+ */
+export function getSurfacePresetLabel(id, t = null) {
+    const translate = typeof t === 'function'
+        ? t
+        : (typeof t?.t === 'function' ? t.t : (s => s));
+    const spec = SURFACE_PRESET_SPECS[id];
+    return translate(spec ? spec.label : String(id ?? ''));
+}
+
 export function getThemeFingerprint(themeState) {
     if (!themeState)
         return '';

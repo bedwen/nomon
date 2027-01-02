@@ -1,0 +1,68 @@
+# French translations for nomon-clip package.
+# Copyright (C) 2027 Nomon Contributors
+# This file is distributed under the same license as the nomon-clip package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-clip\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-02 00:00+0000\n"
+"PO-Revision-Date: 2027-01-02 00:00+0000\n"
+"Last-Translator: Nomon Contributors\n"
+"Language-Team: French\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Nomon Clip Settings"
+msgstr "Paramètres de Nomon Clip"
+
+msgid "Configure clipboard history limits, privacy guards, auto-paste behavior, and shortcuts in Nomon Manager."
+msgstr "Configurez les limites d’historique du presse-papiers, les protections de confidentialité, le collage automatique et les raccourcis dans Nomon Manager."
+
+msgid "Nomon Clip"
+msgstr "Nomon Clip"
+
+msgid "Nomon Clipboard Palette"
+msgstr "Palette du presse-papiers Nomon"
+
+msgid "Search clipboard & snippets…"
+msgstr "Rechercher dans le presse-papiers et les extraits…"
+
+msgid "Clipboard search"
+msgstr "Recherche dans le presse-papiers"
+
+msgid "Toggle incognito mode"
+msgstr "Basculer le mode navigation privée"
+
+msgid "Clear?"
+msgstr "Effacer ?"
+
+msgid "Clear unpinned items"
+msgstr "Effacer les éléments non épinglés"
+
+msgid "Incognito active — new copies are not recorded"
+msgstr "Navigation privée active — les nouvelles copies ne sont pas enregistrées"
+
+msgid "All"
+msgstr "Tout"
+
+msgid "Pinned"
+msgstr "Épinglés"
+
+msgid "Images"
+msgstr "Images"
+
+msgid "Links"
+msgstr "Liens"
+
+msgid "Colors"
+msgstr "Couleurs"
+
+msgid "Files"
+msgstr "Fichiers"
+
+msgid "Code"
+msgstr "Code"
