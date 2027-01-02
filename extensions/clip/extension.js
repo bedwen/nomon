@@ -45,6 +45,13 @@ import {ClipController} from './ui/clipController.js';
 
 export default class NomonClipExtension extends Extension {
     enable() {
+        this.initTranslations();
+        const _ = s => this.gettext(s);
+        this._translator = {
+            t: _,
+            tn: (s, p, n) => this.ngettext(s, p, n),
+            tp: (ctx, s) => this.pgettext(ctx, s),
+        };
         this._tracker = new ResourceTracker();
         this._settings = this.getSettings();
         new ShellThemeService(this._tracker, 'clip');
@@ -54,7 +61,7 @@ export default class NomonClipExtension extends Extension {
         const virtualPaste = new VirtualPasteService(this._tracker, this._settings, {
             onError: message => {
                 if (!this._tracker?.disposed)
-                    Main.notify('Nomon Clip', formatVirtualPasteErrorNotice(message));
+                    Main.notify(_('Nomon Clip'), formatVirtualPasteErrorNotice(message));
             },
         });
         this._virtualPaste = virtualPaste;
@@ -148,6 +155,7 @@ export default class NomonClipExtension extends Extension {
         });
 
         const controller = new ClipController(this._tracker, {
+            translator: this._translator,
             getItems: () => this._items,
             isIncognito: () => this._settings.get_boolean('incognito-mode'),
             isAutoPasteEnabled: () => this._settings.get_boolean('auto-paste'),

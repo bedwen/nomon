@@ -594,7 +594,8 @@ describe('Integrations IA Unification, Touchpad App Profiles, and Focus Alignmen
         ]);
 
         assert(
-            focusWinSrc.includes("appMenu.append('Open Full Settings in Manager', 'app.open-manager-settings')"),
+            focusWinSrc.includes("appMenu.append('Open Full Settings in Manager', 'app.open-manager-settings')") ||
+            focusWinSrc.includes("appMenu.append(t('Open Full Settings in Manager'), 'app.open-manager-settings')"),
             'focusWindow.js must add Open Full Settings in Manager menu item'
         );
         assert(

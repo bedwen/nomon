@@ -1,0 +1,250 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the nomon-file package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-file\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-02 18:08+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: extensions/file/prefs.js:20
+msgid "Nomon File Settings"
+msgstr ""
+
+#: extensions/file/prefs.js:21
+msgid ""
+"Configure triggers, compression presets, safety limits, and file manager "
+"integration in Nomon Manager."
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:382
+msgid "Optional — install {pkg}"
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:397
+msgid "installed"
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:411
+msgid "Update available: {from} → {to} ({pkg})"
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:433
+msgid "Version {version} is below recommended {min}+"
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:453
+msgid "Up to date ({binary} {version})"
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:456
+msgid "Available ({binary})"
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:491
+msgid "{items} +{count} more"
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:496
+msgid "Nomon File: CLI Updates Available"
+msgstr ""
+
+#: shared/packageUpdatesLogic.js:497
+msgid ""
+"Update {tools} via Software Updates or your package manager to stay "
+"protected."
+msgstr ""
+
+#: shared/prefsBridge.js:257
+msgid ""
+"Nomon Manager could not be found. Launch it with \"make ui\" from the Nomon "
+"repository or install nomon-manager in ~/.local/bin."
+msgstr ""
+
+#: shared/prefsBridge.js:269
+msgid "Could not launch Nomon Manager: {error}"
+msgstr ""
+
+#: shared/prefsBridge.js:346
+msgid "Enabled {name}"
+msgstr ""
+
+#: shared/prefsBridge.js:436
+msgid "Open in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:442
+msgid "Open {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:483
+msgid "Opening Nomon Manager…"
+msgstr ""
+
+#: shared/prefsBridge.js:491
+msgid "Opened in Nomon Manager."
+msgstr ""
+
+#: shared/prefsBridge.js:493
+msgid "Opened {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:498 shared/prefsBridge.js:510
+msgid ""
+"Nomon Manager is unavailable. Run \"make ui\" from the Nomon repository to "
+"edit these settings."
+msgstr ""
+
+#: shared/prefsBridge.js:501
+msgid "Nomon Manager not found"
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:6
+msgid "Global keyboard shortcut"
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:7
+msgid ""
+"Global keyboard shortcut to open or close the radial file action menu at the "
+"pointer location (works across all windows on Wayland and X11; leave empty "
+"to disable)."
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:17
+msgid "Trigger modifier for right-click"
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:18
+msgid ""
+"Modifier combination held with the right mouse button to open the radial "
+"file action menu at the cursor."
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:22
+msgid "Show drag-and-drop capsule"
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:23
+msgid ""
+"Display an obsidian drop-zone capsule near the cursor during file drag "
+"operations so files can be dropped onto Nomon File."
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:27
+msgid "Output filename suffix"
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:28
+msgid ""
+"Suffix appended to non-destructive output filenames before the extension "
+"when saving edited copies or resolving naming collisions."
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:32
+msgid "Prefer clean filename for format conversions"
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:33
+msgid ""
+"Use the original stem with the new extension when converting formats if that "
+"filename does not already exist; fall back to the edited suffix on collision."
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:38
+msgid "Subprocess timeout in seconds"
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:39
+msgid ""
+"Maximum execution time allowed for each local CLI tool invocation before it "
+"is terminated."
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:44
+msgid "Maximum input file size in MB"
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:45
+msgid ""
+"Safety limit preventing oversized input files from exhausting memory or disk "
+"space during local processing."
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:54
+msgid "Default image compression preset"
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:55
+msgid ""
+"Preset used by the quick image compress action (web optimize, 50% scale, or "
+"1920px max edge)."
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:64
+msgid "Default PDF compression preset"
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:65
+msgid "Ghostscript PDFSETTINGS preset used when compressing PDF documents."
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:74
+msgid "Default video compression preset"
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:75
+msgid ""
+"FFmpeg video compression preset used when clicking the Compress slice on "
+"video files (1080p, 720p, or small)."
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:79
+msgid "Enable Files script integration"
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:80
+msgid ""
+"Install the optional helper script in the local file manager scripts "
+"directory to invoke Nomon File over D-Bus without copying to the clipboard."
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:84
+msgid "Notify on CLI security updates"
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:85
+msgid ""
+"Periodically check the local system package cache (offline, at most once per "
+"week) and show a notification when security-sensitive CLI tools used by "
+"Nomon File have updates available."
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:89
+msgid "Last offline CLI update check timestamp"
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:90
+msgid ""
+"UNIX epoch timestamp in seconds of the most recent periodic local-cache CLI "
+"tool update check."
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:94
+msgid "Custom chained workflow recipes (JSON)"
+msgstr ""
+
+#: extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml:95
+msgid ""
+"JSON array of user-defined multi-step workflow recipes referencing only "
+"built-in allowlisted Nomon File step IDs."
+msgstr ""

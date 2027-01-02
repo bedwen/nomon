@@ -68,9 +68,12 @@ fi
 
 ROOT_DIR="$(nomon_repo_root "${BASH_SOURCE[0]}")"
 EXTENSIONS_DIR="$ROOT_DIR/extensions"
+TOOLS_DIR="$ROOT_DIR/tools"
 SHARED_DIR="$ROOT_DIR/shared"
 DIST_DIR="${DIST_DIR:-$ROOT_DIR/dist}"
 INSTALL_BASE="$(nomon_install_base)"
+LOCALE_INSTALL_BASE="${NOMON_LOCALE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/locale}"
+[[ "$LOCALE_INSTALL_BASE" != "/" ]] && LOCALE_INSTALL_BASE="${LOCALE_INSTALL_BASE%/}"
 
 MODE="build"
 INCLUDE_ALL=0
@@ -405,6 +408,41 @@ if [[ "$MODE" == "pack" ]]; then
     nomon_require_cmd "zip" "Install zip to package extensions." || exit 1
 fi
 
+compile_tool_translations() {
+    local tool
+    for tool in manager focus; do
+        local po_dir="$TOOLS_DIR/$tool/po"
+        if [[ ! -d "$po_dir" ]] || ! compgen -G "$po_dir/*.po" > /dev/null; then
+            continue
+        fi
+
+        local domain="nomon-${tool}"
+        nomon_require_cmd "msgfmt" "Install GNU gettext to compile translations in tools/$tool/po/." || return 1
+
+        local po_file lang dist_mo_dir install_mo_dir
+        local LC_ALL=C
+        for po_file in "$po_dir"/*.po; do
+            [[ -f "$po_file" ]] || continue
+            lang="$(basename -- "$po_file" .po)"
+            if [[ -z "$lang" || "$lang" == *".."* || "$lang" == *"/"* || ! "$lang" =~ ^[A-Za-z0-9_@.-]+$ ]]; then
+                nomon_log_error "invalid locale filename in tools/$tool/po/: $(basename -- "$po_file")"
+                return 1
+            fi
+            dist_mo_dir="$DIST_DIR/locale/$lang/LC_MESSAGES"
+            mkdir -p -- "$dist_mo_dir"
+            msgfmt --output-file="$dist_mo_dir/${domain}.mo" -- "$po_file"
+            echo "Built locale: dist/locale/$lang/LC_MESSAGES/${domain}.mo"
+
+            if [[ "$MODE" == "install" ]]; then
+                install_mo_dir="$LOCALE_INSTALL_BASE/$lang/LC_MESSAGES"
+                mkdir -p -- "$install_mo_dir"
+                cp -a -- "$dist_mo_dir/${domain}.mo" "$install_mo_dir/${domain}.mo"
+                echo "Installed locale: $install_mo_dir/${domain}.mo"
+            fi
+        done
+    done
+}
+
 if [[ "$INCLUDE_ALL" -eq 1 ]]; then
     if [[ ! -d "$EXTENSIONS_DIR" ]] || [[ -z "$(ls -A "$EXTENSIONS_DIR" 2>/dev/null)" ]]; then
         echo "No extensions found under extensions/. Run 'make new NAME=sample' to scaffold one."
@@ -413,6 +451,9 @@ if [[ "$INCLUDE_ALL" -eq 1 ]]; then
     for dir in "$EXTENSIONS_DIR"/*; do
         [[ -d "$dir" ]] && build_one "$dir"
     done
+    if [[ "$MODE" == "build" || "$MODE" == "install" ]]; then
+        compile_tool_translations
+    fi
 elif [[ "${#TARGETS[@]}" -gt 0 || "${#UUID_UNINSTALL_TARGETS[@]}" -gt 0 ]]; then
     for slug in "${TARGETS[@]}"; do
         build_one "$EXTENSIONS_DIR/$slug"
@@ -438,4 +479,7 @@ else
         fi
         build_one "$dir"
     done
+    if [[ "$MODE" == "build" || "$MODE" == "install" ]]; then
+        compile_tool_translations
+    fi
 fi

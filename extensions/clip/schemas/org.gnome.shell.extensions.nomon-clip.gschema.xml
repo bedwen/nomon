@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<schemalist>
+<schemalist gettext-domain="nomon-clip">
   <schema id="org.gnome.shell.extensions.nomon-clip" path="/org/gnome/shell/extensions/nomon-clip/">
     <key name="toggle-clip-shortcut" type="as">
       <default>['&lt;Super&gt;v']</default>

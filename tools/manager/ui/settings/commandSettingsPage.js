@@ -27,11 +27,12 @@ import {
  * @param {object} [options.callbacks={}]
  * @returns {{widget: Adw.PreferencesPage|Adw.StatusPage, title: string}}
  */
-export function buildCommandSettingsPage({extension, settings, tracker, callbacks = {}} = {}) {
-    const title = 'Nomon Command Settings';
+export function buildCommandSettingsPage({extension, settings, tracker, callbacks = {}, translator = null, t: tFn = null} = {}) {
+    const t = typeof translator?.t === 'function' ? translator.t : (typeof tFn === 'function' ? tFn : (s => s));
+    const title = t('Nomon Command Settings');
     if (!settings) {
         return {
-            widget: createUnavailableSettingsPage(extension?.name || 'Nomon Command'),
+            widget: createUnavailableSettingsPage(extension?.name || 'Nomon Command', null, t),
             title,
         };
     }
@@ -43,15 +44,15 @@ export function buildCommandSettingsPage({extension, settings, tracker, callback
 
     // 1. Shortcut
     const shortcutGroup = new Adw.PreferencesGroup({
-        title: 'Shortcut',
-        description: 'Configure the global keyboard shortcut to open or close Nomon Command.',
+        title: t('Shortcut'),
+        description: t('Configure the global keyboard shortcut to open or close Nomon Command.'),
     });
     page.add(shortcutGroup);
 
     const toggleShortcutRow = createShortcutRecorderRow({
         tracker,
-        title: 'Toggle Command Palette',
-        subtitle: 'Global shortcut to open or dismiss the keyboard command palette.',
+        title: t('Toggle Command Palette'),
+        subtitle: t('Global shortcut to open or dismiss the keyboard command palette.'),
         settings,
         key: 'toggle-command-shortcut',
         defaultBinding: '<Super>space',
@@ -62,8 +63,8 @@ export function buildCommandSettingsPage({extension, settings, tracker, callback
 
     // 2. Built-in Providers
     const providersGroup = new Adw.PreferencesGroup({
-        title: 'Providers',
-        description: 'Choose which offline built-in providers appear in command palette search results.',
+        title: t('Providers'),
+        description: t('Choose which offline built-in providers appear in command palette search results.'),
     });
     page.add(providersGroup);
 

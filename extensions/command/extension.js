@@ -26,6 +26,12 @@ import {CommandController} from './ui/commandController.js';
 
 export default class NomonCommandExtension extends Extension {
     enable() {
+        this.initTranslations();
+        this._translator = {
+            t: s => this.gettext(s),
+            tn: (s, p, n) => this.ngettext(s, p, n),
+            tp: (ctx, s) => this.pgettext(ctx, s),
+        };
         this._tracker = new ResourceTracker();
         this._settings = this.getSettings();
         new ShellThemeService(this._tracker, 'command');
@@ -45,6 +51,7 @@ export default class NomonCommandExtension extends Extension {
         });
 
         const controller = new CommandController(this._tracker, {
+            translator: this._translator,
             onQuery: rawQuery => registry.query(rawQuery, {
                 maxResults: this._settings.get_int('max-results'),
             }),

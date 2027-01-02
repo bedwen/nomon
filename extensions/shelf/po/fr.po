@@ -1,0 +1,29 @@
+# French translations for nomon-shelf package.
+# Copyright (C) 2027 Nomon Contributors
+# This file is distributed under the same license as the nomon-shelf package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-shelf\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-02 00:00+0000\n"
+"PO-Revision-Date: 2027-01-02 00:00+0000\n"
+"Last-Translator: Nomon Contributors\n"
+"Language-Team: French\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Nomon Shelf Settings"
+msgstr "Paramètres de Nomon Shelf"
+
+msgid "Configure staging slots, overflow policy, slot usage behavior, offline storage, and the Shelf shortcut in Nomon Manager."
+msgstr "Configurez les emplacements temporaires, la politique de dépassement, le comportement des emplacements, le stockage hors ligne et le raccourci Shelf dans Nomon Manager."
+
+msgid "Nomon Shelf"
+msgstr "Nomon Shelf"
+
+msgid "Nomon File is unavailable. Enable Nomon File to process shelf files."
+msgstr "Nomon File est indisponible. Activez Nomon File pour traiter les fichiers de l’étagère."

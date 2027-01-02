@@ -78,6 +78,12 @@ import {WorkspaceSectionView} from './ui/workspaceSectionView.js';
 
 export default class DynamicIslandExtension extends Extension {
     enable() {
+        this.initTranslations();
+        this._translator = {
+            t: s => this.gettext(s),
+            tn: (s, p, n) => this.ngettext(s, p, n),
+            tp: (ctx, s) => this.pgettext(ctx, s),
+        };
         this._tracker = new ResourceTracker();
         this._settings = this.getSettings();
 
@@ -403,6 +409,7 @@ export default class DynamicIslandExtension extends Extension {
 
         const notificationsSection = new NotificationsSectionView(this._tracker, {
             tooltip,
+            translator: this._translator,
             onClearAll: () => {
                 shell?.clearPushQueue?.();
                 notificationService?.clearAll();

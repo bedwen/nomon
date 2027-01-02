@@ -833,7 +833,11 @@ describe('Nomon Command — Manager Integration, Theme CSS, and Static/Lifecycle
         assert(viewSrc.includes('this._root.set_pivot_point(0.5, 0.15)'), 'CommandPaletteView must set root pivot point via set_pivot_point(0.5, 0.15)');
         assert(!/from\s+['"]\.\.\/services\//.test(viewSrc), 'CommandPaletteView must not import from ../services/');
         assert(viewSrc.includes("accessible_name: 'Nomon Command Palette'"), 'CommandPaletteView root must set accessible_name');
-        assert(viewSrc.includes("accessible_name: 'Command search'"), 'CommandPaletteView search entry must set accessible_name');
+        assert(
+            viewSrc.includes("accessible_name: 'Command search'") ||
+            viewSrc.includes("accessible_name: this._t('Command search')"),
+            'CommandPaletteView search entry must set accessible_name'
+        );
         assert(viewSrc.includes('accessible_name: `Filter by '), 'CommandPaletteView category chips must set accessible_name');
         assert(viewSrc.includes('accessible_name: accessibleParts.join'), 'CommandPaletteView result rows must set accessible_name');
         assert(viewSrc.includes('Atk.Role.DIALOG') && viewSrc.includes('Atk.Role.LIST_ITEM'), 'CommandPaletteView must declare Atk.Role values');

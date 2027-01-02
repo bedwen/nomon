@@ -41,11 +41,12 @@ const DEFAULT_AUTO_PASTE_SUBTITLE =
  * @param {object} [options.callbacks={}]
  * @returns {{widget: Adw.PreferencesPage|Adw.StatusPage, title: string}}
  */
-export function buildClipSettingsPage({extension, settings, tracker, callbacks = {}} = {}) {
-    const title = 'Nomon Clip Settings';
+export function buildClipSettingsPage({extension, settings, tracker, callbacks = {}, translator = null, t: tFn = null} = {}) {
+    const t = typeof translator?.t === 'function' ? translator.t : (typeof tFn === 'function' ? tFn : (s => s));
+    const title = t('Nomon Clip Settings');
     if (!settings) {
         return {
-            widget: createUnavailableSettingsPage(extension?.name || 'Nomon Clip'),
+            widget: createUnavailableSettingsPage(extension?.name || 'Nomon Clip', null, t),
             title,
         };
     }
@@ -57,15 +58,15 @@ export function buildClipSettingsPage({extension, settings, tracker, callbacks =
 
     // 1. Shortcut
     const shortcutGroup = new Adw.PreferencesGroup({
-        title: 'Shortcut',
-        description: 'Configure the global keyboard shortcut for the clipboard palette.',
+        title: t('Shortcut'),
+        description: t('Configure the global keyboard shortcut for the clipboard palette.'),
     });
     page.add(shortcutGroup);
 
     const toggleShortcutRow = createShortcutRecorderRow({
         tracker,
-        title: 'Toggle Clipboard Palette',
-        subtitle: 'Global shortcut to open or close the clipboard history palette.',
+        title: t('Toggle Clipboard Palette'),
+        subtitle: t('Global shortcut to open or close the clipboard history palette.'),
         settings,
         key: 'toggle-clip-shortcut',
         defaultBinding: '<Super>v',
@@ -76,8 +77,8 @@ export function buildClipSettingsPage({extension, settings, tracker, callbacks =
 
     // 2. History & Behavior
     const behaviorGroup = new Adw.PreferencesGroup({
-        title: 'History &amp; Behavior',
-        description: 'Configure clipboard history limits, local persistence, and paste behavior.',
+        title: t('History &amp; Behavior'),
+        description: t('Configure clipboard history limits, local persistence, and paste behavior.'),
     });
     page.add(behaviorGroup);
 

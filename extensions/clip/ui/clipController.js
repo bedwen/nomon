@@ -54,6 +54,7 @@ export class ClipController {
         this._searchCache = new ClipSearchCache();
 
         this._view = new ClipPaletteView(tracker, {
+            translator: this._deps.translator ?? null,
             onQueryChanged: query => {
                 this._query = query ?? '';
                 this.refresh();

@@ -246,23 +246,26 @@ describe('Nomon Manager & Focus UI Copy Lint', () => {
         ])
             assert(focusSettingsSrc.includes(expected), `focusSettingsPage.js must include ${expected}`);
 
+        const hasTitle = (src, text) =>
+            src.includes(`title: '${text}'`) || src.includes(`title: t('${text}')`);
+
         const salahSrc = readRepoFile('tools/manager/ui/settings/salahSettingsPage.js');
         for (const expected of [
-            "title: 'Reminder Lead Time (min)'",
-            "title: 'Silent Mode Duration (min)'",
-            "title: 'Fine-Tuning Offsets (min)'",
-            "title: 'Reminders &amp; Notifications'",
+            'Reminder Lead Time (min)',
+            'Silent Mode Duration (min)',
+            'Fine-Tuning Offsets (min)',
+            'Reminders &amp; Notifications',
         ])
-            assert(salahSrc.includes(expected), `salahSettingsPage.js must include ${expected}`);
+            assert(hasTitle(salahSrc, expected), `salahSettingsPage.js must include title '${expected}'`);
 
         const focusSetupSrc = readRepoFile('tools/focus/ui/focusSetupDialog.js');
         for (const expected of [
-            "title: 'Focus Duration (min)'",
-            "title: 'Short Break (min)'",
-            "title: 'Long Break (min)'",
-            "title: 'Alerts &amp; Sound'",
+            'Focus Duration (min)',
+            'Short Break (min)',
+            'Long Break (min)',
+            'Alerts &amp; Sound',
         ])
-            assert(focusSetupSrc.includes(expected), `focusSetupDialog.js must include ${expected}`);
+            assert(hasTitle(focusSetupSrc, expected), `focusSetupDialog.js must include title '${expected}'`);
 
         const depsSrc = readRepoFile('tools/manager/ui/dependencySection.js');
         assert(

@@ -27,6 +27,7 @@ const DEFAULT_NOTIF_ICON = 'preferences-system-notifications-symbolic';
 export class NotificationsSectionView {
     constructor(tracker, {
         tooltip = null,
+        translator = null,
         onClearAll,
         onOpenNotifications,
         onActivateNotification,
@@ -37,6 +38,9 @@ export class NotificationsSectionView {
     }) {
         this._tracker = tracker;
         this._tooltip = tooltip;
+        this._t = typeof translator === 'function'
+            ? translator
+            : (typeof translator?.t === 'function' ? translator.t : s => s);
         this._onOpenNotifications = onOpenNotifications;
         this._onActivateNotification = onActivateNotification;
         this._onDismissNotification = onDismissNotification;
@@ -68,7 +72,7 @@ export class NotificationsSectionView {
 
         this._titleLabel = new St.Label({
             style_class: 'nomon-island-notif-heading',
-            text: 'Notifications',
+            text: this._t('Notifications'),
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
@@ -76,8 +80,8 @@ export class NotificationsSectionView {
 
         const clearBtn = new St.Button({
             style_class: 'nomon-island-notif-clear',
-            label: 'Clear',
-            accessible_name: 'Clear all notifications',
+            label: this._t('Clear'),
+            accessible_name: this._t('Clear all notifications'),
             reactive: true,
             can_focus: true,
         });

@@ -353,8 +353,12 @@ export function parsePackageKitUpdates(entries = []) {
  */
 export function evaluateToolUpdateStatus(
     specs = [],
-    {installedBinaries = {}, installedVersions = {}, pendingUpdates = new Map()} = {}
+    {installedBinaries = {}, installedVersions = {}, pendingUpdates = new Map(), t = null} = {}
 ) {
+    const translate = typeof t === 'function'
+        ? t
+        : (typeof t?.t === 'function' ? t.t : (s => s));
+
     return specs.map(spec => {
         const primaryFound = Boolean(installedBinaries[spec.binary]);
         const fallbackFound = spec.fallbackBinary ? Boolean(installedBinaries[spec.fallbackBinary]) : false;
@@ -375,7 +379,7 @@ export function evaluateToolUpdateStatus(
                 securitySensitive: Boolean(spec.securitySensitive),
                 minSafeVersion: spec.minSafeVersion ?? null,
                 packageHint: spec.packageHint,
-                summary: `Optional — install ${spec.packageHint}`,
+                summary: translate('Optional — install {pkg}').replace('{pkg}', spec.packageHint),
             };
         }
 
@@ -390,7 +394,7 @@ export function evaluateToolUpdateStatus(
         }
 
         if (matchedUpdate) {
-            const fromVer = localVersion || parseVersionString(matchedUpdate.installedVersion) || 'installed';
+            const fromVer = localVersion || parseVersionString(matchedUpdate.installedVersion) || translate('installed');
             const toVer = parseVersionString(matchedUpdate.availableVersion) || matchedUpdate.availableVersion;
             return {
                 id: spec.id,
@@ -404,7 +408,10 @@ export function evaluateToolUpdateStatus(
                 securitySensitive: Boolean(spec.securitySensitive),
                 minSafeVersion: spec.minSafeVersion ?? null,
                 packageHint: spec.packageHint,
-                summary: `Update available: ${fromVer} → ${toVer} (${matchedUpdate.name})`,
+                summary: translate('Update available: {from} → {to} ({pkg})')
+                    .replace('{from}', fromVer)
+                    .replace('{to}', toVer)
+                    .replace('{pkg}', matchedUpdate.name),
             };
         }
 
@@ -423,7 +430,9 @@ export function evaluateToolUpdateStatus(
                     securitySensitive: Boolean(spec.securitySensitive),
                     minSafeVersion: spec.minSafeVersion,
                     packageHint: spec.packageHint,
-                    summary: `Version ${localVersion} is below recommended ${spec.minSafeVersion}+`,
+                    summary: translate('Version {version} is below recommended {min}+')
+                        .replace('{version}', localVersion)
+                        .replace('{min}', spec.minSafeVersion),
                 };
             }
         }
@@ -441,8 +450,10 @@ export function evaluateToolUpdateStatus(
             minSafeVersion: spec.minSafeVersion ?? null,
             packageHint: spec.packageHint,
             summary: localVersion
-                ? `Up to date (${binaryUsed} ${localVersion})`
-                : `Available (${binaryUsed})`,
+                ? translate('Up to date ({binary} {version})')
+                    .replace('{binary}', binaryUsed)
+                    .replace('{version}', localVersion)
+                : translate('Available ({binary})').replace('{binary}', binaryUsed),
         };
     });
 }
@@ -455,9 +466,14 @@ export function evaluateToolUpdateStatus(
  * @param {Array<object>} reports
  * @param {object} [options]
  * @param {boolean} [options.securityOnly=true]
+ * @param {((text: string) => string)|{t?: (text: string) => string}|null} [options.t=null]
  * @returns {{title: string, body: string, count: number}|null}
  */
-export function buildUpdateNotificationSummary(reports = [], {securityOnly = true} = {}) {
+export function buildUpdateNotificationSummary(reports = [], {securityOnly = true, t = null} = {}) {
+    const translate = typeof t === 'function'
+        ? t
+        : (typeof t?.t === 'function' ? t.t : (s => s));
+
     const actionable = reports.filter(r => {
         if (!r.installed)
             return false;
@@ -472,11 +488,14 @@ export function buildUpdateNotificationSummary(reports = [], {securityOnly = tru
     const names = actionable.map(r => r.label);
     const preview = names.length <= 3
         ? names.join(', ')
-        : `${names.slice(0, 3).join(', ')} +${names.length - 3} more`;
+        : translate('{items} +{count} more')
+            .replace('{items}', names.slice(0, 3).join(', '))
+            .replace('{count}', String(names.length - 3));
 
     return {
-        title: 'Nomon File: CLI Updates Available',
-        body: `Update ${preview} via Software Updates or your package manager to stay protected.`,
+        title: translate('Nomon File: CLI Updates Available'),
+        body: translate('Update {tools} via Software Updates or your package manager to stay protected.')
+            .replace('{tools}', preview),
         count: actionable.length,
     };
 }

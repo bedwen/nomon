@@ -46,6 +46,12 @@ const textDecoder = new TextDecoder('utf-8');
 
 export default class NomonShelfExtension extends Extension {
     enable() {
+        this.initTranslations();
+        this._translator = {
+            t: s => this.gettext(s),
+            tn: (s, p, n) => this.ngettext(s, p, n),
+            tp: (ctx, s) => this.pgettext(ctx, s),
+        };
         this._tracker = new ResourceTracker();
         this._settings = this.getSettings();
         new ShellThemeService(this._tracker, 'shelf');
@@ -385,7 +391,10 @@ export default class NomonShelfExtension extends Extension {
                 return {ok: true, count: uris.length, reason: ''};
             } catch {
                 try {
-                    Main.notify('Nomon Shelf', 'Nomon File is unavailable. Enable Nomon File to process shelf files.');
+                    Main.notify(
+                        this._translator.t('Nomon Shelf'),
+                        this._translator.t('Nomon File is unavailable. Enable Nomon File to process shelf files.')
+                    );
                 } catch {
                     // Ignore notification errors during session teardown
                 }

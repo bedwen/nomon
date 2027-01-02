@@ -72,6 +72,7 @@ import {
     buildExtensionSettingsPage,
     hasEmbeddedSettingsPage,
 } from './settings/index.js';
+import {normalizeTranslator} from '../../../shared/gtkGettext.js';
 import {showShortcutsDialog} from './shortcutsDialog.js';
 import {createSynergyPage} from './synergyPage.js';
 import {
@@ -265,9 +266,11 @@ export class NomonManagerWindow {
      * @param {string|null} [options.wordmarkPath]
      * @param {object} options.callbacks
      */
-    constructor({application, tracker, previewRegistry, iconSearchPath = null, wordmarkPath = null, showDevTools = false, callbacks}) {
+    constructor({application, tracker, previewRegistry, translator = null, iconSearchPath = null, wordmarkPath = null, showDevTools = false, callbacks}) {
         this._app = application;
         this._tracker = tracker;
+        this._translator = normalizeTranslator(translator);
+        this._t = this._translator.t;
         this._callbacks = callbacks;
         this._iconSearchPath = iconSearchPath;
         this._wordmarkPath = wordmarkPath;
@@ -2322,6 +2325,7 @@ export class NomonManagerWindow {
             tracker: scope,
             callbacks: settingsCallbacks,
             themeState: this._themeState,
+            translator: this._translator,
         });
         if (!built?.widget) {
             this._disposeSettingsPage();

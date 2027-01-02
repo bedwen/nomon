@@ -11,13 +11,17 @@ import {fillManagerBridgePreferencesWindow} from './lib/shared/prefsBridge.js';
 
 export default class NomonFilePreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
+        this.initTranslations();
+        const _ = s => this.gettext(s);
+
         fillManagerBridgePreferencesWindow({
             window,
             slug: 'file',
-            title: 'Nomon File Settings',
-            description: 'Configure triggers, compression presets, safety limits, and file manager integration in Nomon Manager.',
+            title: _('Nomon File Settings'),
+            description: _('Configure triggers, compression presets, safety limits, and file manager integration in Nomon Manager.'),
             iconName: 'folder-symbolic',
             extensionPath: this.path,
+            t: _,
         });
     }
 }

@@ -1,0 +1,85 @@
+# French translations for nomon-focus package.
+# Copyright (C) 2027 Nomon Contributors
+# This file is distributed under the same license as the nomon-focus package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-focus\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-02 00:00+0000\n"
+"PO-Revision-Date: 2027-01-02 00:00+0000\n"
+"Last-Translator: Nomon Contributors\n"
+"Language-Team: French\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Nomon Focus"
+msgstr "Nomon Focus"
+
+msgid "Timer"
+msgstr "Minuteur"
+
+msgid "Statistics"
+msgstr "Statistiques"
+
+msgid "Focus"
+msgstr "Concentration"
+
+msgid "Short Break"
+msgstr "Pause courte"
+
+msgid "Long Break"
+msgstr "Pause longue"
+
+msgid "Start Focus"
+msgstr "Démarrer la concentration"
+
+msgid "Start %s"
+msgstr "Démarrer %s"
+
+msgid "Pause"
+msgstr "Pause"
+
+msgid "Resume"
+msgstr "Reprendre"
+
+msgid "Synced"
+msgstr "Synchronisé"
+
+msgid "Local"
+msgstr "Local"
+
+msgid "Overview"
+msgstr "Aperçu"
+
+msgid "Today"
+msgstr "Aujourd’hui"
+
+msgid "Sessions"
+msgstr "Sessions"
+
+msgid "Current Streak"
+msgstr "Série en cours"
+
+msgid "Best Streak"
+msgstr "Meilleure série"
+
+msgid "Welcome to Nomon Focus"
+msgstr "Bienvenue dans Nomon Focus"
+
+msgid "Timer Durations"
+msgstr "Durées du minuteur"
+
+msgid "Alerts &amp; Sound"
+msgstr "Alertes &amp; Son"
+
+msgid "Focus setup saved"
+msgstr "Configuration de Focus enregistrée"
+
+msgid "session"
+msgid_plural "sessions"
+msgstr[0] "session"
+msgstr[1] "sessions"

@@ -31,8 +31,9 @@ import {
     formatLocalPrayerTime,
     readSalahCalcConfig,
 } from '../../../../shared/salah/salahFormatLogic.js';
-import {CALCULATION_METHODS} from '../../../../shared/salah/salahMethods.js';
-import {SALAH_LABELS} from '../../../../shared/salah/salahReminderLogic.js';
+import {CALCULATION_METHODS, getCalculationMethodLabel} from '../../../../shared/salah/salahMethods.js';
+import {getSalahLabel} from '../../../../shared/salah/salahReminderLogic.js';
+import {normalizeTranslator} from '../../../../shared/salah/salahTranslator.js';
 import {
     TIMETABLE_COLUMNS,
     buildMonthlyTimetable,
@@ -52,7 +53,9 @@ import {
     safeGetInt,
 } from './settingsHelpers.js';
 
-const PAGE_TITLE = 'Nomon Salah Settings';
+const N_ = s => s;
+
+const PAGE_TITLE = N_('Nomon Salah Settings');
 const DESKTOP_INTERFACE_SCHEMA = 'org.gnome.desktop.interface';
 const CLOCK_FORMAT_KEY = 'clock-format';
 const MIN_TIMETABLE_YEAR = 1583;
@@ -77,39 +80,34 @@ const PREVIEW_KEYS = [
     'offset-isha',
 ];
 
-const METHOD_OPTIONS = Object.values(CALCULATION_METHODS).map(method => ({
-    id: method.id,
-    label: method.name,
-}));
-
 const MADHAB_OPTIONS = [
-    {id: 'STANDARD', label: 'Standard (Shafi\'i, Maliki, Hanbali)'},
-    {id: 'HANAFI', label: 'Hanafi'},
+    {id: 'STANDARD', label: N_('Standard (Shafi\'i, Maliki, Hanbali)')},
+    {id: 'HANAFI', label: N_('Hanafi')},
 ];
 
 const HIGH_LAT_OPTIONS = [
-    {id: 'AUTO', label: 'Automatic (Recommended)'},
-    {id: 'SEVENTH_OF_THE_NIGHT', label: 'Seventh of the Night'},
-    {id: 'MIDDLE_OF_THE_NIGHT', label: 'Middle of the Night'},
-    {id: 'TWILIGHT_ANGLE', label: 'Angle-Based'},
-    {id: 'NEAREST_LATITUDE', label: 'Nearest Latitude'},
-    {id: 'NONE', label: 'None (Standard Calculation)'},
+    {id: 'AUTO', label: N_('Automatic (Recommended)')},
+    {id: 'SEVENTH_OF_THE_NIGHT', label: N_('Seventh of the Night')},
+    {id: 'MIDDLE_OF_THE_NIGHT', label: N_('Middle of the Night')},
+    {id: 'TWILIGHT_ANGLE', label: N_('Angle-Based')},
+    {id: 'NEAREST_LATITUDE', label: N_('Nearest Latitude')},
+    {id: 'NONE', label: N_('None (Standard Calculation)')},
 ];
 
 const ROUNDING_OPTIONS = [
-    {id: 'NEAREST', label: 'Nearest Minute'},
-    {id: 'UP', label: 'Round Up'},
-    {id: 'DOWN', label: 'Round Down'},
-    {id: 'NONE', label: 'Exact (No Rounding)'},
+    {id: 'NEAREST', label: N_('Nearest Minute')},
+    {id: 'UP', label: N_('Round Up')},
+    {id: 'DOWN', label: N_('Round Down')},
+    {id: 'NONE', label: N_('Exact (No Rounding)')},
 ];
 
 const OFFSET_ROWS = [
-    {key: 'offset-fajr', title: 'Fajr Offset'},
-    {key: 'offset-sunrise', title: 'Sunrise Offset'},
-    {key: 'offset-dhuhr', title: 'Dhuhr Offset'},
-    {key: 'offset-asr', title: 'Asr Offset'},
-    {key: 'offset-maghrib', title: 'Maghrib Offset'},
-    {key: 'offset-isha', title: 'Isha Offset'},
+    {key: 'offset-fajr', title: N_('Fajr Offset')},
+    {key: 'offset-sunrise', title: N_('Sunrise Offset')},
+    {key: 'offset-dhuhr', title: N_('Dhuhr Offset')},
+    {key: 'offset-asr', title: N_('Asr Offset')},
+    {key: 'offset-maghrib', title: N_('Maghrib Offset')},
+    {key: 'offset-isha', title: N_('Isha Offset')},
 ];
 
 function loadInterfaceSettings() {
@@ -181,18 +179,18 @@ function isFileDialogCancelled(err) {
     return false;
 }
 
-function createExportFileFilters(format) {
+function createExportFileFilters(format, t = s => s) {
     if (typeof Gtk.FileFilter !== 'function' || typeof Gio.ListStore !== 'function')
         return {filters: null, defaultFilter: null};
 
     const filter = new Gtk.FileFilter();
     if (format === 'ics') {
-        filter.set_name('iCalendar Files (*.ics)');
+        filter.set_name(t('iCalendar Files (*.ics)'));
         filter.add_pattern('*.ics');
         if (typeof filter.add_mime_type === 'function')
             filter.add_mime_type('text/calendar');
     } else {
-        filter.set_name('CSV Files (*.csv)');
+        filter.set_name(t('CSV Files (*.csv)'));
         filter.add_pattern('*.csv');
         if (typeof filter.add_mime_type === 'function')
             filter.add_mime_type('text/csv');
@@ -203,13 +201,13 @@ function createExportFileFilters(format) {
     return {filters, defaultFilter: filter};
 }
 
-function pickTimetableExportFile(parentWindow, {format, suggestedName, cancellable = null}) {
+function pickTimetableExportFile(parentWindow, {format, suggestedName, cancellable = null, t = s => s}) {
     if (typeof Gtk.FileDialog !== 'function')
-        return Promise.reject(new Error('Native Gtk.FileDialog is unavailable in this GTK version.'));
+        return Promise.reject(new Error(t('Native file dialog is unavailable in this GTK version.')));
 
-    const {filters, defaultFilter} = createExportFileFilters(format);
+    const {filters, defaultFilter} = createExportFileFilters(format, t);
     const fileDialog = new Gtk.FileDialog({
-        title: format === 'ics' ? 'Export Monthly Timetable (.ics)' : 'Export Monthly Timetable (.csv)',
+        title: format === 'ics' ? t('Export Monthly Timetable (.ics)') : t('Export Monthly Timetable (.csv)'),
         initial_name: suggestedName,
         modal: true,
     });
@@ -265,21 +263,24 @@ function showTimetableToast(toastOverlay, message, timeout = 4) {
     }));
 }
 
-function formatHijriMonthSpan(rows) {
+function formatHijriMonthSpan(rows, t = s => s) {
     if (!Array.isArray(rows) || rows.length === 0)
         return '';
     const first = rows[0]?.hijri;
     const last = rows[rows.length - 1]?.hijri;
     if (!first || !last)
         return '';
+    const era = t('AH');
     if (first.month === last.month && first.year === last.year)
-        return `${first.monthName} ${first.year} AH`;
+        return `${first.monthName} ${first.year} ${era}`;
     if (first.year === last.year)
-        return `${first.monthName} – ${last.monthName} ${first.year} AH`;
-    return `${first.monthName} ${first.year} – ${last.monthName} ${last.year} AH`;
+        return `${first.monthName} – ${last.monthName} ${first.year} ${era}`;
+    return `${first.monthName} ${first.year} – ${last.monthName} ${last.year} ${era}`;
 }
 
-function openMonthlyTimetableDialog({parentWidget, settings, interfaceSettings, parentTracker}) {
+function openMonthlyTimetableDialog({parentWidget, settings, interfaceSettings, parentTracker, translator}) {
+    const resolvedTranslator = normalizeTranslator(translator);
+    const {t} = resolvedTranslator;
     const scope = new ResourceTracker();
     const nowLocal = GLib.DateTime.new_now_local();
     const todayYear = nowLocal.get_year();
@@ -294,7 +295,7 @@ function openMonthlyTimetableDialog({parentWidget, settings, interfaceSettings, 
 
     const toastOverlay = new Adw.ToastOverlay();
     const windowTitle = new Adw.WindowTitle({
-        title: 'Monthly Prayer Timetable',
+        title: t('Monthly Prayer Timetable'),
         subtitle: '',
     });
 
@@ -305,44 +306,44 @@ function openMonthlyTimetableDialog({parentWidget, settings, interfaceSettings, 
     const prevBtn = new Gtk.Button({
         icon_name: 'go-previous-symbolic',
         valign: Gtk.Align.CENTER,
-        tooltip_text: 'Previous Month',
+        tooltip_text: t('Previous Month'),
         css_classes: ['flat'],
     });
-    setButtonAccessibleLabel(prevBtn, 'Previous Month', 'Show prayer times for the previous month');
+    setButtonAccessibleLabel(prevBtn, t('Previous Month'), t('Show prayer times for the previous month'));
 
     const todayBtn = new Gtk.Button({
-        label: 'Today',
+        label: t('Today'),
         valign: Gtk.Align.CENTER,
-        tooltip_text: 'Jump to Current Month',
+        tooltip_text: t('Jump to Current Month'),
         css_classes: ['flat'],
     });
 
     const nextBtn = new Gtk.Button({
         icon_name: 'go-next-symbolic',
         valign: Gtk.Align.CENTER,
-        tooltip_text: 'Next Month',
+        tooltip_text: t('Next Month'),
         css_classes: ['flat'],
     });
-    setButtonAccessibleLabel(nextBtn, 'Next Month', 'Show prayer times for the next month');
+    setButtonAccessibleLabel(nextBtn, t('Next Month'), t('Show prayer times for the next month'));
 
     const monthHeadingLabel = new Gtk.Label({
-        label: formatMonthYearTitle(currentYear, currentMonth),
+        label: formatMonthYearTitle(currentYear, currentMonth, resolvedTranslator),
         hexpand: true,
         halign: Gtk.Align.CENTER,
         css_classes: ['title-4'],
     });
 
     const exportIcsBtn = new Gtk.Button({
-        label: 'Export .ics',
+        label: t('Export .ics'),
         valign: Gtk.Align.CENTER,
-        tooltip_text: 'Export this month as an offline iCalendar (.ics) file',
+        tooltip_text: t('Export this month as an offline iCalendar (.ics) file'),
         css_classes: ['suggested-action'],
     });
 
     const exportCsvBtn = new Gtk.Button({
-        label: 'Export .csv',
+        label: t('Export .csv'),
         valign: Gtk.Align.CENTER,
-        tooltip_text: 'Export this month as an offline CSV (.csv) spreadsheet',
+        tooltip_text: t('Export this month as an offline CSV (.csv) spreadsheet'),
     });
 
     const navControlsBox = new Gtk.Box({
@@ -411,18 +412,18 @@ function openMonthlyTimetableDialog({parentWidget, settings, interfaceSettings, 
         const longitude = safeGetDouble(settings, 'longitude', 0);
         const active = hasConfiguredCoordinates(configured, latitude, longitude);
 
-        monthHeadingLabel.label = formatMonthYearTitle(currentYear, currentMonth);
+        monthHeadingLabel.label = formatMonthYearTitle(currentYear, currentMonth, resolvedTranslator);
         prevBtn.sensitive = !(currentYear <= MIN_TIMETABLE_YEAR && currentMonth <= 1);
         nextBtn.sensitive = !(currentYear >= MAX_TIMETABLE_YEAR && currentMonth >= 12);
         todayBtn.sensitive = currentYear !== todayYear || currentMonth !== todayMonth;
 
         if (!active) {
             currentRows = [];
-            windowTitle.subtitle = 'Location Not Configured';
+            windowTitle.subtitle = t('Location Not Configured');
             scrolled.set_child(new Adw.StatusPage({
                 icon_name: 'find-location-symbolic',
-                title: 'Location Not Configured',
-                description: 'Select a city or apply valid coordinates to generate a monthly prayer timetable.',
+                title: t('Location Not Configured'),
+                description: t('Select a city or apply valid coordinates to generate a monthly prayer timetable.'),
             }));
             updateExportSensitivity();
             return;
@@ -440,20 +441,21 @@ function openMonthlyTimetableDialog({parentWidget, settings, interfaceSettings, 
                 clockFormat,
                 hijriAdjustment,
                 getTimezoneOffsetMinutes: getLocalTimezoneOffsetMinutes,
+                t: resolvedTranslator,
             });
         } catch (err) {
             currentRows = [];
             windowTitle.subtitle = '';
             scrolled.set_child(new Adw.StatusPage({
                 icon_name: 'dialog-error-symbolic',
-                title: 'Unable to Calculate Timetable',
+                title: t('Unable to Calculate Timetable'),
                 description: String(err?.message ?? err),
             }));
             updateExportSensitivity();
             return;
         }
 
-        windowTitle.subtitle = formatHijriMonthSpan(currentRows);
+        windowTitle.subtitle = formatHijriMonthSpan(currentRows, t);
 
         const grid = new Gtk.Grid({
             column_spacing: 16,
@@ -466,7 +468,7 @@ function openMonthlyTimetableDialog({parentWidget, settings, interfaceSettings, 
 
         for (let col = 0; col < TIMETABLE_COLUMNS.length; col++) {
             const headerLabel = new Gtk.Label({
-                label: TIMETABLE_COLUMNS[col],
+                label: t(TIMETABLE_COLUMNS[col]),
                 halign: col < 2 ? Gtk.Align.START : Gtk.Align.END,
                 hexpand: col === 1,
                 css_classes: ['heading', 'dimmed'],
@@ -544,13 +546,14 @@ function openMonthlyTimetableDialog({parentWidget, settings, interfaceSettings, 
                 format,
                 suggestedName,
                 cancellable,
+                t,
             });
             if (!file || scope.disposed)
                 return;
 
             const payload = format === 'ics'
-                ? serializeTimetableIcs(currentRows, {timeZone: detectLocalTimeZoneName()})
-                : serializeTimetableCsv(currentRows);
+                ? serializeTimetableIcs(currentRows, {timeZone: detectLocalTimeZoneName(), t: resolvedTranslator})
+                : serializeTimetableCsv(currentRows, {t: resolvedTranslator});
 
             await writeGioFileTextAsync(file, payload, cancellable);
             if (scope.disposed)
@@ -559,13 +562,15 @@ function openMonthlyTimetableDialog({parentWidget, settings, interfaceSettings, 
             const targetName = file.get_basename?.() || suggestedName;
             showTimetableToast(
                 toastOverlay,
-                `Exported ${formatMonthYearTitle(currentYear, currentMonth)} timetable to ${targetName}`
+                t('Exported {month} timetable to {file}')
+                    .replace('{month}', formatMonthYearTitle(currentYear, currentMonth, resolvedTranslator))
+                    .replace('{file}', targetName)
             );
         } catch (err) {
             if (!isFileDialogCancelled(err) && !scope.disposed) {
                 showTimetableToast(
                     toastOverlay,
-                    `Failed to export timetable: ${err?.message ?? String(err)}`
+                    t('Failed to export timetable: {error}').replace('{error}', err?.message ?? String(err))
                 );
             }
         } finally {
@@ -636,7 +641,7 @@ function openMonthlyTimetableDialog({parentWidget, settings, interfaceSettings, 
 
     if (Adw.Dialog) {
         dialog = new Adw.Dialog({
-            title: 'Monthly Prayer Timetable',
+            title: t('Monthly Prayer Timetable'),
             content_width: 780,
             content_height: 540,
             can_close: true,
@@ -662,7 +667,7 @@ function openMonthlyTimetableDialog({parentWidget, settings, interfaceSettings, 
     dialog = new Adw.Window({
         transient_for: parentRoot,
         modal: true,
-        title: 'Monthly Prayer Timetable',
+        title: t('Monthly Prayer Timetable'),
         default_width: 780,
         default_height: 540,
         content: toastOverlay,
@@ -711,19 +716,22 @@ function createIntSpinRow({tracker, settings, key, title, subtitle = '', min, ma
  * @param {import('../../../../shared/lifecycle.js').ResourceTracker} options.tracker
  * @returns {{widget: Adw.PreferencesPage|Adw.StatusPage, title: string}}
  */
-export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
+export function buildSalahSettingsPage({extension, settings, tracker, translator = null, t: tFn = null} = {}) {
+    const resolvedTranslator = normalizeTranslator(translator ?? tFn);
+    const {t} = resolvedTranslator;
+
     if (!settings) {
         return {
-            widget: createUnavailableSettingsPage(extension?.name || 'Nomon Salah'),
-            title: PAGE_TITLE,
+            widget: createUnavailableSettingsPage(extension?.name || 'Nomon Salah', null, resolvedTranslator),
+            title: t(PAGE_TITLE),
         };
     }
 
     const interfaceSettings = loadInterfaceSettings();
     const {container, pages} = createTabbedSettingsContainer([
-        {name: 'location', title: 'Location & Times', iconName: 'find-location-symbolic'},
-        {name: 'calculation', title: 'Calculation & Offsets', iconName: 'accessories-calculator-symbolic'},
-        {name: 'notifications', title: 'Notifications & Silent', iconName: 'preferences-system-notifications-symbolic'},
+        {name: 'location', title: t('Location & Times'), iconName: 'find-location-symbolic'},
+        {name: 'calculation', title: t('Calculation & Offsets'), iconName: 'accessories-calculator-symbolic'},
+        {name: 'notifications', title: t('Notifications & Silent'), iconName: 'preferences-system-notifications-symbolic'},
     ]);
     const {
         location: locationPage,
@@ -733,11 +741,11 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
 
     // 1. Offline Privacy & Accuracy Notice
     const noticeGroup = new Adw.PreferencesGroup({
-        title: 'Offline Privacy &amp; Accuracy',
+        title: t('Offline Privacy &amp; Accuracy'),
     });
     const noticeRow = new Adw.ActionRow({
-        title: 'Calculated Locally on Your Device',
-        subtitle: 'Prayer times are calculated offline with no internet access and no automatic location tracking. Times may differ by 1–2 minutes from local mosque timetables.',
+        title: t('Calculated Locally on Your Device'),
+        subtitle: t('Prayer times are calculated offline with no internet access and no automatic location tracking. Times may differ by 1–2 minutes from local mosque timetables.'),
         subtitle_lines: 0,
         use_markup: false,
     });
@@ -748,26 +756,26 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
     noticeGroup.add(noticeRow);
 
     const technicalDetailsRow = new Adw.ExpanderRow({
-        title: 'Technical & Calculation Details',
-        subtitle: 'Astronomical model, twilight rules, and calendar notes.',
+        title: t('Technical & Calculation Details'),
+        subtitle: t('Astronomical model, twilight rules, and calendar notes.'),
         expanded: false,
         use_markup: false,
     });
     const ephemerisNoteRow = new Adw.ActionRow({
-        title: 'Solar Position Model',
-        subtitle: 'Uses offline Jean Meeus astronomical algorithms (solar coordinates, equation of time, and rise/set transit) with zero network requests.',
+        title: t('Solar Position Model'),
+        subtitle: t('Uses offline Jean Meeus astronomical algorithms (solar coordinates, equation of time, and rise/set transit) with zero network requests.'),
         subtitle_lines: 0,
         use_markup: false,
     });
     const twilightNoteRow = new Adw.ActionRow({
-        title: 'Twilight & High-Latitude Fallbacks',
-        subtitle: 'Calculation methods define Fajr and Isha twilight depression angles. Automatic mode uses Seventh of the Night above 48° and Middle of the Night otherwise; Angle-Based uses angle / 60 and Nearest Latitude clamps at 48.5°.',
+        title: t('Twilight & High-Latitude Fallbacks'),
+        subtitle: t('Calculation methods define Fajr and Isha twilight depression angles. Automatic mode uses Seventh of the Night above 48° and Middle of the Night otherwise; Angle-Based uses angle / 60 and Nearest Latitude clamps at 48.5°.'),
         subtitle_lines: 0,
         use_markup: false,
     });
     const calendarNoteRow = new Adw.ActionRow({
-        title: 'Elevation, Asr & Calendar Notes',
-        subtitle: 'Elevation adjusts sunrise and sunset horizon dip only. Asr uses 1x (Standard) or 2x (Hanafi) shadow length, and Hijri dates use a tabular calendar with optional -1 to +1 day adjustment.',
+        title: t('Elevation, Asr & Calendar Notes'),
+        subtitle: t('Elevation adjusts sunrise and sunset horizon dip only. Asr uses 1x (Standard) or 2x (Hanafi) shadow length, and Hijri dates use a tabular calendar with optional -1 to +1 day adjustment.'),
         subtitle_lines: 0,
         use_markup: false,
     });
@@ -779,11 +787,11 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
 
     // 2. Location Setup
     const locationGroup = new Adw.PreferencesGroup({
-        title: 'Location',
-        description: 'Pick a built-in city or enter custom coordinates. Your location stays on this device.',
+        title: t('Location'),
+        description: t('Pick a built-in city or enter custom coordinates. Your location stays on this device.'),
     });
 
-    const cityOptions = buildCitySelectorOptions();
+    const cityOptions = buildCitySelectorOptions(resolvedTranslator);
     const cityModel = typeof Gtk.StringList?.new === 'function'
         ? Gtk.StringList.new(cityOptions.map(opt => opt.label))
         : null;
@@ -792,8 +800,8 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
             ? Gtk.PropertyExpression.new(Gtk.StringObject.$gtype, null, 'string')
             : null;
     const cityRowProps = {
-        title: 'City',
-        subtitle: 'Search built-in world cities or select Custom Coordinates.',
+        title: t('City'),
+        subtitle: t('Search built-in world cities or select Custom Coordinates.'),
         enable_search: true,
         use_markup: false,
     };
@@ -805,7 +813,7 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
     locationGroup.add(cityRow);
 
     const enabledRow = new Adw.SwitchRow({
-        title: 'Enable Prayer Time Calculation',
+        title: t('Enable Prayer Time Calculation'),
         subtitle: '',
         use_markup: false,
     });
@@ -814,25 +822,25 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
     let syncingCoords = false;
     let syncingEnabled = false;
     const latRow = new Adw.EntryRow({
-        title: 'Latitude (-90 to +90, positive North)',
+        title: t('Latitude (-90 to +90, positive North)'),
         text: formatCoordinateText(safeGetDouble(settings, 'latitude', 0)),
         show_apply_button: false,
         use_markup: false,
     });
     const lonRow = new Adw.EntryRow({
-        title: 'Longitude (-180 to +180, positive East)',
+        title: t('Longitude (-180 to +180, positive East)'),
         text: formatCoordinateText(safeGetDouble(settings, 'longitude', 0)),
         show_apply_button: false,
         use_markup: false,
     });
 
     const applyRow = new Adw.ActionRow({
-        title: 'Apply Coordinates',
-        subtitle: 'Enter valid decimal degrees and click Apply to save.',
+        title: t('Apply Coordinates'),
+        subtitle: t('Enter valid decimal degrees and click Apply to save.'),
         use_markup: false,
     });
     const applyBtn = new Gtk.Button({
-        label: 'Apply',
+        label: t('Apply'),
         valign: Gtk.Align.CENTER,
         sensitive: false,
         css_classes: ['suggested-action'],
@@ -865,7 +873,7 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
         const configured = safeGetBoolean(settings, 'location-configured', false);
         const savedLat = safeGetDouble(settings, 'latitude', 0);
         const savedLon = safeGetDouble(settings, 'longitude', 0);
-        const toggleState = evaluateEnableToggleState(configured, savedLat, savedLon);
+        const toggleState = evaluateEnableToggleState(configured, savedLat, savedLon, resolvedTranslator);
 
         syncingEnabled = true;
         try {
@@ -889,7 +897,7 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
     };
 
     const updateCoordinateValidation = () => {
-        const validation = validateCoordinatePair(getRowText(latRow), getRowText(lonRow));
+        const validation = validateCoordinatePair(getRowText(latRow), getRowText(lonRow), resolvedTranslator);
         if (validation.latError)
             latRow.add_css_class?.('error');
         else
@@ -915,19 +923,19 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
             (!configured && !(validation.latitude === 0 && validation.longitude === 0));
 
         if (validation.latitude === 0 && validation.longitude === 0) {
-            applyRow.subtitle = 'Enter non-zero coordinates and click Apply to enable calculation.';
+            applyRow.subtitle = t('Enter non-zero coordinates and click Apply to enable calculation.');
             applyBtn.sensitive = hasChanges;
         } else if (hasChanges) {
-            applyRow.subtitle = 'Unsaved coordinate changes — click Apply to save.';
+            applyRow.subtitle = t('Unsaved coordinate changes — click Apply to save.');
             applyBtn.sensitive = true;
         } else {
-            applyRow.subtitle = 'Coordinates are saved.';
+            applyRow.subtitle = t('Coordinates are saved.');
             applyBtn.sensitive = false;
         }
     };
 
     const commitCoordinates = () => {
-        const validation = validateCoordinatePair(getRowText(latRow), getRowText(lonRow));
+        const validation = validateCoordinatePair(getRowText(latRow), getRowText(lonRow), resolvedTranslator);
         if (!validation.valid) {
             updateCoordinateValidation();
             return;
@@ -1014,7 +1022,7 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
             return;
         const savedLat = safeGetDouble(settings, 'latitude', 0);
         const savedLon = safeGetDouble(settings, 'longitude', 0);
-        const nextState = evaluateEnableToggleState(Boolean(enabledRow.active), savedLat, savedLon);
+        const nextState = evaluateEnableToggleState(Boolean(enabledRow.active), savedLat, savedLon, resolvedTranslator);
         if (!nextState.canEnable) {
             syncEnabledRow();
             return;
@@ -1066,8 +1074,8 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
         tracker,
         settings,
         key: 'elevation-meters',
-        title: 'Elevation (Meters)',
-        subtitle: 'Height above sea level used to adjust sunrise and sunset times.',
+        title: t('Elevation (Meters)'),
+        subtitle: t('Height above sea level used to adjust sunrise and sunset times.'),
         min: 0,
         max: 9000,
         step: 10,
@@ -1076,13 +1084,13 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
 
     // 3. Today's Prayer Times Preview
     const previewGroup = new Adw.PreferencesGroup({
-        title: 'Today\'s Prayer Times Preview',
-        description: 'Calculated offline for today using your saved location and settings.',
+        title: t('Today\'s Prayer Times Preview'),
+        description: t('Calculated offline for today using your saved location and settings.'),
     });
 
     const previewStatusRow = new Adw.ActionRow({
-        title: 'Location Not Configured',
-        subtitle: 'Select a city or apply valid coordinates above to preview today\'s prayer times.',
+        title: t('Location Not Configured'),
+        subtitle: t('Select a city or apply valid coordinates above to preview today\'s prayer times.'),
         use_markup: false,
     });
     previewGroup.add(previewStatusRow);
@@ -1098,7 +1106,7 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
     const previewPrayerRows = new Map();
     for (const id of SALAH_NAMES) {
         const row = new Adw.ActionRow({
-            title: SALAH_LABELS[id] ?? id,
+            title: getSalahLabel(id, resolvedTranslator),
             visible: false,
             use_markup: false,
         });
@@ -1113,13 +1121,13 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
     }
 
     const monthlyTimetableRow = new Adw.ActionRow({
-        title: 'Monthly Timetable',
-        subtitle: 'Preview full-month prayer times and export offline to .ics or .csv.',
+        title: t('Monthly Timetable'),
+        subtitle: t('Preview full-month prayer times and export offline to .ics or .csv.'),
         sensitive: false,
         use_markup: false,
     });
     const monthlyTimetableBtn = new Gtk.Button({
-        label: 'View Timetable',
+        label: t('View Timetable'),
         valign: Gtk.Align.CENTER,
         sensitive: false,
     });
@@ -1132,6 +1140,7 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
                 settings,
                 interfaceSettings,
                 parentTracker: tracker,
+                translator: resolvedTranslator,
             });
         }
     });
@@ -1175,12 +1184,13 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
         }
 
         previewStatusRow.visible = false;
-        previewDateRow.title = formatGregorianDate(year, month, day);
+        previewDateRow.title = formatGregorianDate(year, month, day, resolvedTranslator);
         previewDateRow.subtitle = gregorianToHijri(
             year,
             month,
             day,
-            safeGetInt(settings, 'hijri-adjustment', 0)
+            safeGetInt(settings, 'hijri-adjustment', 0),
+            resolvedTranslator
         ).formatted;
         previewDateRow.visible = true;
 
@@ -1194,7 +1204,8 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
                 ? formatLocalPrayerTime(
                     epochMs,
                     clockFormat,
-                    getLocalTimezoneOffsetMinutes(year, month, day, epochMs)
+                    getLocalTimezoneOffsetMinutes(year, month, day, epochMs),
+                    resolvedTranslator
                 )
                 : UNCONFIGURED_TIME_LABEL;
         }
@@ -1219,8 +1230,8 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
 
     // 4. Calculation & Calendar
     const calcGroup = new Adw.PreferencesGroup({
-        title: 'Calculation &amp; Calendar',
-        description: 'All calculation methods are available equally as neutral presets.',
+        title: t('Calculation &amp; Calendar'),
+        description: t('All calculation methods are available equally as neutral presets.'),
     });
 
     const addCombo = (key, title, subtitle, options) => {
@@ -1233,16 +1244,24 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
         calcGroup.add(row);
     };
 
-    addCombo('calculation-method', 'Calculation Method', 'Regional convention used to calculate daily prayer times.', METHOD_OPTIONS);
-    addCombo('madhab', 'Asr Calculation', 'School of thought used for Asr prayer time.', MADHAB_OPTIONS);
-    addCombo('high-latitude-rule', 'High-Latitude Adjustment', 'Method used during long summer days at northern or southern latitudes.', HIGH_LAT_OPTIONS);
-    addCombo('rounding-mode', 'Time Rounding', 'How calculated times are rounded to displayed minutes.', ROUNDING_OPTIONS);
+    const methodOptions = Object.values(CALCULATION_METHODS).map(method => ({
+        id: method.id,
+        label: getCalculationMethodLabel(method, resolvedTranslator),
+    }));
+    const madhabOptions = MADHAB_OPTIONS.map(opt => ({id: opt.id, label: t(opt.label)}));
+    const highLatOptions = HIGH_LAT_OPTIONS.map(opt => ({id: opt.id, label: t(opt.label)}));
+    const roundingOptions = ROUNDING_OPTIONS.map(opt => ({id: opt.id, label: t(opt.label)}));
+
+    addCombo('calculation-method', t('Calculation Method'), t('Regional convention used to calculate daily prayer times.'), methodOptions);
+    addCombo('madhab', t('Asr Calculation'), t('School of thought used for Asr prayer time.'), madhabOptions);
+    addCombo('high-latitude-rule', t('High-Latitude Adjustment'), t('Method used during long summer days at northern or southern latitudes.'), highLatOptions);
+    addCombo('rounding-mode', t('Time Rounding'), t('How calculated times are rounded to displayed minutes.'), roundingOptions);
     calcGroup.add(createIntSpinRow({
         tracker,
         settings,
         key: 'hijri-adjustment',
-        title: 'Hijri Date Adjustment (Days)',
-        subtitle: 'Shift the displayed Hijri date by -1 to +1 day to match local sighting.',
+        title: t('Hijri Date Adjustment (Days)'),
+        subtitle: t('Shift the displayed Hijri date by -1 to +1 day to match local sighting.'),
         min: -1,
         max: 1,
     }));
@@ -1250,22 +1269,22 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
 
     // 5. Reminders & Notifications
     const notifGroup = new Adw.PreferencesGroup({
-        title: 'Reminders &amp; Notifications',
-        description: 'Receive local desktop alerts before prayer times begin.',
+        title: t('Reminders &amp; Notifications'),
+        description: t('Receive local desktop alerts before prayer times begin.'),
     });
 
     const leadRow = createIntSpinRow({
         tracker,
         settings,
         key: 'reminder-minutes',
-        title: 'Reminder Lead Time (min)',
-        subtitle: 'Notify this many minutes before the prayer begins (default: 15).',
+        title: t('Reminder Lead Time (min)'),
+        subtitle: t('Notify this many minutes before the prayer begins (default: 15).'),
         min: 1,
         max: 60,
     });
     const reminderRow = new Adw.SwitchRow({
-        title: 'Pre-Prayer Reminder',
-        subtitle: 'Send a notification before each of the five daily prayers.',
+        title: t('Pre-Prayer Reminder'),
+        subtitle: t('Send a notification before each of the five daily prayers.'),
         use_markup: false,
     });
     bindSwitchRow(tracker, reminderRow, settings, 'reminder-enabled', {
@@ -1276,15 +1295,15 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
     leadRow.sensitive = safeGetBoolean(settings, 'reminder-enabled', true);
 
     const atTimeRow = new Adw.SwitchRow({
-        title: 'Notify at Prayer Time',
-        subtitle: 'Send a notification when the prayer time starts.',
+        title: t('Notify at Prayer Time'),
+        subtitle: t('Send a notification when the prayer time starts.'),
         use_markup: false,
     });
     bindSwitchRow(tracker, atTimeRow, settings, 'notify-at-time');
 
     const soundRow = new Adw.SwitchRow({
-        title: 'Notification Sound',
-        subtitle: 'Play the system completion sound alongside alerts.',
+        title: t('Notification Sound'),
+        subtitle: t('Play the system completion sound alongside alerts.'),
         use_markup: false,
     });
     bindSwitchRow(tracker, soundRow, settings, 'sound-enabled');
@@ -1297,30 +1316,30 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
 
     // 6. Silent Prayer Mode (Opt-in, default OFF)
     const silentGroup = new Adw.PreferencesGroup({
-        title: 'Silent Prayer Mode',
-        description: 'Optional automatic audio muting during prayer times. Disabled by default.',
+        title: t('Silent Prayer Mode'),
+        description: t('Optional automatic audio muting during prayer times. Disabled by default.'),
     });
 
     const silentDurationRow = createIntSpinRow({
         tracker,
         settings,
         key: 'silent-mode-duration-minutes',
-        title: 'Silent Mode Duration (min)',
-        subtitle: 'Automatically restore audio after this duration unless you unmute manually.',
+        title: t('Silent Mode Duration (min)'),
+        subtitle: t('Automatically restore audio after this duration unless you unmute manually.'),
         min: 1,
         max: 60,
     });
 
     const pauseMediaRow = new Adw.SwitchRow({
-        title: 'Pause Active Media',
-        subtitle: 'Send pause to playing MPRIS media players when silent mode activates.',
+        title: t('Pause Active Media'),
+        subtitle: t('Send pause to playing MPRIS media players when silent mode activates.'),
         use_markup: false,
     });
     bindSwitchRow(tracker, pauseMediaRow, settings, 'silent-mode-pause-media');
 
     const silentEnabledRow = new Adw.SwitchRow({
-        title: 'Enable Silent Prayer Mode',
-        subtitle: 'Mute system output audio when a prayer time begins (with 1-click Unmute Now).',
+        title: t('Enable Silent Prayer Mode'),
+        subtitle: t('Mute system output audio when a prayer time begins (with 1-click Unmute Now).'),
         use_markup: false,
     });
     bindSwitchRow(tracker, silentEnabledRow, settings, 'silent-mode-enabled', {
@@ -1341,15 +1360,15 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
 
     // 7. Fine-Tuning Offsets
     const offsetsGroup = new Adw.PreferencesGroup({
-        title: 'Fine-Tuning Offsets (min)',
-        description: 'Add manual minute adjustments (-30 to +30) to align with a local timetable.',
+        title: t('Fine-Tuning Offsets (min)'),
+        description: t('Add manual minute adjustments (-30 to +30) to align with a local timetable.'),
     });
     for (const spec of OFFSET_ROWS) {
         offsetsGroup.add(createIntSpinRow({
             tracker,
             settings,
             key: spec.key,
-            title: spec.title,
+            title: t(spec.title),
             min: -30,
             max: 30,
         }));
@@ -1358,6 +1377,6 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
 
     return {
         widget: container,
-        title: PAGE_TITLE,
+        title: t(PAGE_TITLE),
     };
 }

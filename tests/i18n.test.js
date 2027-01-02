@@ -9,6 +9,21 @@ import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 
 import {execCommand, readTextFile} from '../shared/async.js';
+import {FOCUS_PHASES, getPhaseLabel} from '../shared/focusTimerLogic.js';
+import {
+    initGtkGettext,
+    normalizeTranslator as normalizeGtkTranslator,
+    resolveLocaleDirCandidates,
+} from '../shared/gtkGettext.js';
+import {
+    buildUpdateNotificationSummary,
+    evaluateToolUpdateStatus,
+} from '../shared/packageUpdatesLogic.js';
+import {formatShortcutConflictSummary} from '../shared/shortcutConflictLogic.js';
+import {
+    getAccentPresetLabel,
+    getSurfacePresetLabel,
+} from '../shared/themeLogic.js';
 import {
     formatGregorianDate,
     gregorianToHijri,
@@ -488,9 +503,9 @@ describe('Gettext i18n — Pure shared/salah/ Translator Contract', () => {
 
         const islandMeta = JSON.parse(islandMetaRaw);
         assertEqual(
-            Object.prototype.hasOwnProperty.call(islandMeta, 'gettext-domain'),
-            false,
-            'extensions/island/metadata.json must not declare gettext-domain yet'
+            islandMeta['gettext-domain'],
+            'nomon-island',
+            'extensions/island/metadata.json must declare gettext-domain "nomon-island"'
         );
     });
 });
@@ -669,6 +684,285 @@ describe('Gettext i18n — Salah Metadata, Schema, Catalogs, Static Checks & Bui
             assertEqual(rawPoDir.query_exists(null), false, 'Raw po/ sources should not be shipped in dist/<uuid>/');
         } finally {
             removeDirRecursive(tmpDist);
+        }
+    });
+});
+
+describe('Gettext i18n — Shared GTK4/GJS Helper & Pure Shared Logic Translator Injection', () => {
+    test('shared/gtkGettext.js normalizes translators, resolves locale candidates, and falls back safely', () => {
+        const identity = normalizeGtkTranslator(null);
+        assertEqual(identity.t('Hello'), 'Hello');
+        assertEqual(identity.tn('item', 'items', 1), 'item');
+        assertEqual(identity.tn('item', 'items', 3), 'items');
+        assertEqual(identity.tp('ctx', 'May'), 'May');
+
+        const fnWrapped = normalizeGtkTranslator(s => `[${s}]`);
+        assertEqual(fnWrapped.t('Save'), '[Save]');
+        assertEqual(fnWrapped.tn('one', 'many', 2), '[many]');
+
+        const candidates = resolveLocaleDirCandidates({
+            rootDir: '/tmp/nomon-repo',
+            envLocaleDir: '/tmp/custom-locale',
+            userDataDir: '/tmp/xdg-data',
+            systemLocaleDir: '/usr/share/locale',
+        });
+        assertEqual(candidates[0], '/tmp/custom-locale');
+        assert(candidates.includes('/tmp/nomon-repo/dist/locale'), 'must include repo dist/locale');
+        assert(candidates.includes('/tmp/xdg-data/locale'), 'must include XDG user locale dir');
+        assert(candidates.includes('/usr/share/locale'), 'must include system locale dir');
+
+        const fallback = initGtkGettext('nomon-nonexistent-domain-xyz', {
+            localeDirs: ['/tmp/nomon-does-not-exist-locale-dir'],
+            setTextDomain: false,
+        });
+        assertEqual(fallback.t('Untranslated'), 'Untranslated');
+        assertEqual(fallback.tn('file', 'files', 1), 'file');
+        assertEqual(fallback.tn('file', 'files', 4), 'files');
+    });
+
+    test('shared/gtkGettext.js loads compiled .mo catalogs in an isolated locale directory', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-gtk-gettext-XXXXXX');
+        try {
+            const poPath = GLib.build_filenamev([tmpRoot, 'fr.po']);
+            const moDir = GLib.build_filenamev([tmpRoot, 'locale', 'fr', 'LC_MESSAGES']);
+            const moPath = GLib.build_filenamev([moDir, 'nomon-test-gtk.mo']);
+            GLib.mkdir_with_parents(moDir, 0o755);
+
+            writeTextSync(poPath, [
+                'msgid ""',
+                'msgstr ""',
+                '"Content-Type: text/plain; charset=UTF-8\\n"',
+                '"Language: fr\\n"',
+                '',
+                'msgid "Start Focus"',
+                'msgstr "Démarrer la concentration"',
+                '',
+            ].join('\n'));
+
+            const msgfmtRes = await execCommand(['msgfmt', '--output-file', moPath, poPath]);
+            assertEqual(msgfmtRes.ok, true, `msgfmt failed: ${msgfmtRes.stderr}`);
+
+            const scriptPath = GLib.build_filenamev([tmpRoot, 'probe.js']);
+            const gtkGettextUrl = Gio.File.new_for_path(
+                GLib.build_filenamev([ROOT_DIR, 'shared', 'gtkGettext.js'])
+            ).get_uri();
+            writeTextSync(scriptPath, [
+                `import {initGtkGettext} from '${gtkGettextUrl}';`,
+                `const i18n = initGtkGettext({domain: 'nomon-test-gtk', localeDir: '${GLib.build_filenamev([tmpRoot, 'locale'])}'});`,
+                `print(JSON.stringify({catalogLoaded: i18n.catalogLoaded, text: i18n.t('Start Focus')}));`,
+            ].join('\n'));
+
+            const probeRes = await execCommand([
+                '/usr/bin/env',
+                '-u', 'LC_ALL',
+                '-u', 'LC_MESSAGES',
+                'LANG=en_US.utf8',
+                'LANGUAGE=fr',
+                'gjs', '-m', scriptPath,
+            ]);
+            assertEqual(probeRes.ok, true, `gjs gettext probe failed: ${probeRes.stderr}`);
+            const parsed = JSON.parse(probeRes.stdout.trim());
+            assertEqual(parsed.catalogLoaded, true, 'initGtkGettext must detect loaded .mo catalog');
+            assertEqual(parsed.text, 'Démarrer la concentration', 'initGtkGettext must return French translation');
+        } finally {
+            removeDirRecursive(tmpRoot);
+        }
+    });
+
+    test('shared pure logic modules honor optional injected translator without breaking default English', () => {
+        const prefix = s => `FR:${s}`;
+        assertEqual(getPhaseLabel(FOCUS_PHASES.FOCUS), 'Focus');
+        assertEqual(getPhaseLabel(FOCUS_PHASES.FOCUS, prefix), 'FR:Focus');
+        assertEqual(getPhaseLabel(FOCUS_PHASES.SHORT_BREAK, {t: prefix}), 'FR:Short Break');
+        assertEqual(getPhaseLabel(FOCUS_PHASES.LONG_BREAK, prefix), 'FR:Long Break');
+
+        const statusDefault = evaluateToolUpdateStatus([{
+            id: 'ffmpeg',
+            label: 'FFmpeg',
+            binary: 'ffmpeg',
+            packageHint: 'ffmpeg',
+        }])[0];
+        const statusTranslated = evaluateToolUpdateStatus([{
+            id: 'ffmpeg',
+            label: 'FFmpeg',
+            binary: 'ffmpeg',
+            packageHint: 'ffmpeg',
+        }], {t: prefix})[0];
+        assertEqual(statusDefault.summary, 'Optional — install ffmpeg');
+        assertEqual(statusTranslated.summary, 'FR:Optional — install ffmpeg');
+
+        const summaryDefault = buildUpdateNotificationSummary([
+            {id: 'ffmpeg', label: 'FFmpeg', installed: true, securitySensitive: true, status: 'update-available'},
+        ]);
+        const summaryTranslated = buildUpdateNotificationSummary([
+            {id: 'ffmpeg', label: 'FFmpeg', installed: true, securitySensitive: true, status: 'update-available'},
+        ], {t: prefix});
+        assertEqual(summaryDefault.title, 'Nomon File: CLI Updates Available');
+        assertEqual(summaryTranslated.title, 'FR:Nomon File: CLI Updates Available');
+        assert(summaryTranslated.body.startsWith('FR:'), 'translated summary body');
+
+        const conflictDefault = formatShortcutConflictSummary([
+            {extensionName: 'Nomon Clip', label: 'Open Palette'},
+        ]);
+        const conflictTranslated = formatShortcutConflictSummary([
+            {extensionName: 'Nomon Clip', label: 'Open Palette'},
+        ], prefix);
+        assert(conflictDefault.startsWith('Conflicts with '), 'default conflict summary');
+        assert(conflictTranslated.startsWith('FR:Conflicts with '), 'translated conflict summary');
+
+        assertEqual(getAccentPresetLabel('teal'), 'Teal');
+        assertEqual(getAccentPresetLabel('teal', prefix), 'FR:Teal');
+        assertEqual(getSurfacePresetLabel('obsidian'), 'Obsidian (Default)');
+        assertEqual(getSurfacePresetLabel('obsidian', prefix), 'FR:Obsidian (Default)');
+    });
+});
+
+describe('Gettext i18n — Full 9-Extension & GTK4 Tool Coverage', () => {
+    test('all 9 extensions declare matching gettext-domain, call initTranslations(), and ship valid .pot and fr.po', async () => {
+        const slugs = ['island', 'clip', 'command', 'focus', 'file', 'inset', 'salah', 'shelf', 'touchpad'];
+        for (const slug of slugs) {
+            const expectedDomain = `nomon-${slug}`;
+            const meta = JSON.parse(await readTextFile(`extensions/${slug}/metadata.json`));
+            assertEqual(
+                meta['gettext-domain'],
+                expectedDomain,
+                `extensions/${slug}/metadata.json must declare gettext-domain "${expectedDomain}"`
+            );
+
+            const schemaXml = await readTextFile(
+                `extensions/${slug}/schemas/org.gnome.shell.extensions.nomon-${slug}.gschema.xml`
+            );
+            assert(
+                schemaXml.includes(`gettext-domain="${expectedDomain}"`),
+                `extensions/${slug} gschema must declare gettext-domain="${expectedDomain}"`
+            );
+
+            const extSrc = await readTextFile(`extensions/${slug}/extension.js`);
+            assert(
+                extSrc.includes('this.initTranslations()'),
+                `extensions/${slug}/extension.js must call this.initTranslations()`
+            );
+
+            const prefsSrc = await readTextFile(`extensions/${slug}/prefs.js`);
+            assert(
+                prefsSrc.includes('this.initTranslations()'),
+                `extensions/${slug}/prefs.js must call this.initTranslations()`
+            );
+
+            const potText = await readTextFile(`extensions/${slug}/po/${expectedDomain}.pot`);
+            assert(
+                potText.includes('charset=UTF-8'),
+                `extensions/${slug}/po/${expectedDomain}.pot must declare UTF-8 charset`
+            );
+
+            const frPoPath = GLib.build_filenamev([ROOT_DIR, 'extensions', slug, 'po', 'fr.po']);
+            const checkRes = await execCommand(['msgfmt', '--check', '--output-file=/dev/null', frPoPath]);
+            assertEqual(
+                checkRes.ok,
+                true,
+                `extensions/${slug}/po/fr.po failed msgfmt --check: ${checkRes.stderr}`
+            );
+        }
+    });
+
+    test('Nomon Manager, all 9 settings pages, and Nomon Focus wire gettext and ship valid catalogs', async () => {
+        const managerSrc = await readTextFile('tools/manager.js');
+        assert(
+            managerSrc.includes("initGtkGettext('nomon-manager'") ||
+            (managerSrc.includes("'nomon-manager'") && managerSrc.includes('initGtkGettext(')),
+            'tools/manager.js must initialize nomon-manager gettext domain'
+        );
+
+        const settingsIndexSrc = await readTextFile('tools/manager/ui/settings/index.js');
+        assert(
+            settingsIndexSrc.includes('translator'),
+            'tools/manager/ui/settings/index.js must thread translator to settings page builders'
+        );
+
+        const salahPageSrc = await readTextFile('tools/manager/ui/settings/salahSettingsPage.js');
+        assert(
+            salahPageSrc.includes("title: t('Offline Privacy &amp; Accuracy')") &&
+            salahPageSrc.includes("title: t('Location & Times')") &&
+            salahPageSrc.includes('resolvedTranslator'),
+            'salahSettingsPage.js must translate labels and pass translator to shared/salah helpers'
+        );
+
+        const focusSrc = await readTextFile('tools/focus.js');
+        assert(
+            focusSrc.includes("domain: 'nomon-focus'") && focusSrc.includes('initGtkGettext('),
+            'tools/focus.js must initialize nomon-focus gettext domain'
+        );
+
+        for (const tool of ['manager', 'focus']) {
+            const domain = `nomon-${tool}`;
+            const potText = await readTextFile(`tools/${tool}/po/${domain}.pot`);
+            assert(potText.includes('charset=UTF-8'), `tools/${tool}/po/${domain}.pot must be UTF-8`);
+            const frPoPath = GLib.build_filenamev([ROOT_DIR, 'tools', tool, 'po', 'fr.po']);
+            const checkRes = await execCommand(['msgfmt', '--check', '--output-file=/dev/null', frPoPath]);
+            assertEqual(checkRes.ok, true, `tools/${tool}/po/fr.po failed msgfmt --check: ${checkRes.stderr}`);
+        }
+    });
+
+    test('build.sh compiles tool .mo catalogs and install-focus-app.sh installs/removes nomon-focus.mo', async () => {
+        const tmpDist = GLib.dir_make_tmp('nomon-i18n-tool-dist-XXXXXX');
+        const tmpHome = GLib.dir_make_tmp('nomon-i18n-focus-install-XXXXXX');
+        try {
+            const buildRes = await execCommand([
+                '/usr/bin/env',
+                `DIST_DIR=${tmpDist}`,
+                GLib.build_filenamev([ROOT_DIR, 'scripts', 'build.sh']),
+                '--build',
+            ]);
+            assertEqual(buildRes.ok, true, `scripts/build.sh --build failed: ${buildRes.stderr}`);
+
+            for (const domain of ['nomon-manager', 'nomon-focus']) {
+                const moPath = GLib.build_filenamev([tmpDist, 'locale', 'fr', 'LC_MESSAGES', `${domain}.mo`]);
+                assertEqual(
+                    Gio.File.new_for_path(moPath).query_exists(null),
+                    true,
+                    `Expected compiled tool catalog at ${moPath}`
+                );
+            }
+
+            const binDir = GLib.build_filenamev([tmpHome, 'bin']);
+            const dataDir = GLib.build_filenamev([tmpHome, 'share']);
+            const localeDir = GLib.build_filenamev([tmpHome, 'locale']);
+            const installScript = GLib.build_filenamev([ROOT_DIR, 'scripts', 'install-focus-app.sh']);
+
+            const installRes = await execCommand([
+                '/usr/bin/env',
+                `NOMON_BIN_DIR=${binDir}`,
+                `XDG_DATA_HOME=${dataDir}`,
+                `NOMON_LOCALE_DIR=${localeDir}`,
+                installScript,
+                '--install',
+            ]);
+            assertEqual(installRes.ok, true, `install-focus-app.sh --install failed: ${installRes.stderr}`);
+
+            const installedMo = GLib.build_filenamev([localeDir, 'fr', 'LC_MESSAGES', 'nomon-focus.mo']);
+            assertEqual(
+                Gio.File.new_for_path(installedMo).query_exists(null),
+                true,
+                'install-focus-app.sh --install must install nomon-focus.mo'
+            );
+
+            const uninstallRes = await execCommand([
+                '/usr/bin/env',
+                `NOMON_BIN_DIR=${binDir}`,
+                `XDG_DATA_HOME=${dataDir}`,
+                `NOMON_LOCALE_DIR=${localeDir}`,
+                installScript,
+                '--uninstall',
+            ]);
+            assertEqual(uninstallRes.ok, true, `install-focus-app.sh --uninstall failed: ${uninstallRes.stderr}`);
+            assertEqual(
+                Gio.File.new_for_path(installedMo).query_exists(null),
+                false,
+                'install-focus-app.sh --uninstall must remove nomon-focus.mo'
+            );
+        } finally {
+            removeDirRecursive(tmpDist);
+            removeDirRecursive(tmpHome);
         }
     });
 });

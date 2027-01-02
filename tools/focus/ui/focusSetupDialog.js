@@ -10,6 +10,7 @@ import Adw from 'gi://Adw?version=1';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {resolveLockscreenAutoResumeState} from '../../../shared/focusPresetLogic.js';
+import {normalizeTranslator} from '../../../shared/gtkGettext.js';
 import {
     SETUP_BREAK_ALERT_OPTIONS,
     SETUP_DISPLAY_MODE_OPTIONS,
@@ -23,11 +24,14 @@ export class FocusSetupDialog {
         initialValues = {},
         shellConnected = false,
         hasSettings = true,
+        translator = null,
         onComplete = null,
         onSkip = null,
         onClosed = null,
     }) {
         this._scope = tracker ? tracker.createScope() : null;
+        this._translator = normalizeTranslator(translator);
+        const t = this._translator.t;
         this._values = normalizeSetupValues(initialValues);
         this._showShellControls = shouldShowShellSetupControls({shellConnected, hasSettings});
         this._onComplete = onComplete;
@@ -37,7 +41,7 @@ export class FocusSetupDialog {
         this._open = false;
 
         this._dialog = new Adw.Dialog({
-            title: 'Welcome to Nomon Focus',
+            title: t('Welcome to Nomon Focus'),
             content_width: 480,
             content_height: this._showShellControls ? 620 : 460,
             follows_content_size: false,
@@ -51,10 +55,10 @@ export class FocusSetupDialog {
         });
 
         const skipBtn = new Gtk.Button({
-            label: 'Skip',
-            tooltip_text: 'Skip setup and keep current settings',
+            label: t('Skip'),
+            tooltip_text: t('Skip setup and keep current settings'),
         });
-        skipBtn.update_property([Gtk.AccessibleProperty.LABEL], ['Skip setup wizard']);
+        skipBtn.update_property([Gtk.AccessibleProperty.LABEL], [t('Skip setup wizard')]);
         this._connect(skipBtn, 'clicked', () => {
             this._finishWithSkip();
             this._dialog.force_close();
@@ -62,16 +66,16 @@ export class FocusSetupDialog {
         headerBar.pack_start(skipBtn);
 
         headerBar.set_title_widget(new Adw.WindowTitle({
-            title: 'Welcome to Nomon Focus',
-            subtitle: 'Set up your focus rhythm',
+            title: t('Welcome to Nomon Focus'),
+            subtitle: t('Set up your focus rhythm'),
         }));
 
         const doneBtn = new Gtk.Button({
-            label: 'Done',
-            tooltip_text: 'Save settings and finish setup',
+            label: t('Done'),
+            tooltip_text: t('Save settings and finish setup'),
             css_classes: ['suggested-action'],
         });
-        doneBtn.update_property([Gtk.AccessibleProperty.LABEL], ['Save settings and finish setup']);
+        doneBtn.update_property([Gtk.AccessibleProperty.LABEL], [t('Save settings and finish setup')]);
         this._connect(doneBtn, 'clicked', () => {
             this._finishWithComplete();
             this._dialog.force_close();
@@ -95,13 +99,13 @@ export class FocusSetupDialog {
 
         // 1. Timer Durations
         const durationsGroup = new Adw.PreferencesGroup({
-            title: 'Timer Durations',
-            description: 'Customize your default focus and break intervals.',
+            title: t('Timer Durations'),
+            description: t('Customize your default focus and break intervals.'),
         });
 
         this._focusSpin = new Adw.SpinRow({
-            title: 'Focus Duration (min)',
-            subtitle: 'Length of each focus session.',
+            title: t('Focus Duration (min)'),
+            subtitle: t('Length of each focus session.'),
             adjustment: new Gtk.Adjustment({
                 lower: 1,
                 upper: 120,
@@ -113,8 +117,8 @@ export class FocusSetupDialog {
         durationsGroup.add(this._focusSpin);
 
         this._shortBreakSpin = new Adw.SpinRow({
-            title: 'Short Break (min)',
-            subtitle: 'Length of each short break.',
+            title: t('Short Break (min)'),
+            subtitle: t('Length of each short break.'),
             adjustment: new Gtk.Adjustment({
                 lower: 1,
                 upper: 60,
@@ -126,8 +130,8 @@ export class FocusSetupDialog {
         durationsGroup.add(this._shortBreakSpin);
 
         this._longBreakSpin = new Adw.SpinRow({
-            title: 'Long Break (min)',
-            subtitle: 'Length of each long break.',
+            title: t('Long Break (min)'),
+            subtitle: t('Length of each long break.'),
             adjustment: new Gtk.Adjustment({
                 lower: 1,
                 upper: 60,
@@ -141,23 +145,23 @@ export class FocusSetupDialog {
 
         // 2. Alerts & Sound
         const alertsGroup = new Adw.PreferencesGroup({
-            title: 'Alerts &amp; Sound',
+            title: t('Alerts &amp; Sound'),
             description: this._showShellControls
-                ? 'Control completion sound and break alert presentation.'
-                : 'Control completion sound when a phase finishes.',
+                ? t('Control completion sound and break alert presentation.')
+                : t('Control completion sound when a phase finishes.'),
         });
 
         this._soundSwitch = new Adw.SwitchRow({
-            title: 'Completion Sound',
-            subtitle: 'Play a gentle sound when a focus or break phase finishes.',
+            title: t('Completion Sound'),
+            subtitle: t('Play a gentle sound when a focus or break phase finishes.'),
             active: this._values.soundEnabled,
         });
         alertsGroup.add(this._soundSwitch);
 
         this._breakAlertRow = new Adw.ComboRow({
-            title: 'Break Alert Style',
-            subtitle: 'Choose a full-screen overlay, a compact banner, or turn break alerts off.',
-            model: Gtk.StringList.new(SETUP_BREAK_ALERT_OPTIONS.map(opt => opt.label)),
+            title: t('Break Alert Style'),
+            subtitle: t('Choose a full-screen overlay, a compact banner, or turn break alerts off.'),
+            model: Gtk.StringList.new(SETUP_BREAK_ALERT_OPTIONS.map(opt => t(opt.label))),
             selected: Math.max(
                 0,
                 SETUP_BREAK_ALERT_OPTIONS.findIndex(opt => opt.id === this._values.breakAlertMode)
@@ -169,22 +173,22 @@ export class FocusSetupDialog {
 
         // 3. Lockscreen Behavior (Shell extension only)
         this._lockscreenGroup = new Adw.PreferencesGroup({
-            title: 'Lockscreen Behavior',
-            description: 'By default, timers keep running in the background while visual overlays stay hidden.',
+            title: t('Lockscreen Behavior'),
+            description: t('By default, timers keep running in the background while visual overlays stay hidden.'),
             visible: this._showShellControls,
         });
 
         this._pauseLockSwitch = new Adw.SwitchRow({
-            title: 'Pause Timer on Lockscreen',
-            subtitle: 'Pause a running timer automatically when locking the screen.',
+            title: t('Pause Timer on Lockscreen'),
+            subtitle: t('Pause a running timer automatically when locking the screen.'),
             active: this._values.pauseOnLockscreen,
             visible: this._showShellControls,
         });
         this._lockscreenGroup.add(this._pauseLockSwitch);
 
         this._autoResumeSwitch = new Adw.SwitchRow({
-            title: 'Auto-resume After Unlock',
-            subtitle: 'Resume after unlocking only if the timer was paused by the lockscreen.',
+            title: t('Auto-resume After Unlock'),
+            subtitle: t('Resume after unlocking only if the timer was paused by the lockscreen.'),
             active: this._values.autoResumeAfterUnlock,
             sensitive: this._values.pauseOnLockscreen,
             visible: this._showShellControls,
@@ -203,15 +207,15 @@ export class FocusSetupDialog {
 
         // 4. Shell Integration (Shell extension only)
         this._shellGroup = new Adw.PreferencesGroup({
-            title: 'Shell Integration',
-            description: 'Choose how Focus appears alongside Nomon Island.',
+            title: t('Shell Integration'),
+            description: t('Choose how Focus appears alongside Nomon Island.'),
             visible: this._showShellControls,
         });
 
         this._displayModeRow = new Adw.ComboRow({
-            title: 'Island Display Mode',
-            subtitle: 'Use a separate companion capsule or integrate inline inside Nomon Island.',
-            model: Gtk.StringList.new(SETUP_DISPLAY_MODE_OPTIONS.map(opt => opt.label)),
+            title: t('Island Display Mode'),
+            subtitle: t('Use a separate companion capsule or integrate inline inside Nomon Island.'),
+            model: Gtk.StringList.new(SETUP_DISPLAY_MODE_OPTIONS.map(opt => t(opt.label))),
             selected: Math.max(
                 0,
                 SETUP_DISPLAY_MODE_OPTIONS.findIndex(opt => opt.id === this._values.displayMode)

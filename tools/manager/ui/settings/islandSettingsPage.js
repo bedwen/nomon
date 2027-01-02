@@ -169,19 +169,20 @@ function syncPillItemForToggle(settings, itemId, key, enabled, insertIndex) {
  * @param {object} [options.callbacks]
  * @returns {{widget: Gtk.Widget, title: string}}
  */
-export function buildIslandSettingsPage({extension, settings, tracker, callbacks = {}}) {
-    const title = 'Nomon Island Settings';
+export function buildIslandSettingsPage({extension, settings, tracker, callbacks = {}, translator = null, t: tFn = null}) {
+    const t = typeof translator?.t === 'function' ? translator.t : (typeof tFn === 'function' ? tFn : (s => s));
+    const title = t('Nomon Island Settings');
     if (!settings) {
         return {
-            widget: createUnavailableSettingsPage(extension?.name || 'Nomon Island'),
+            widget: createUnavailableSettingsPage(extension?.name || 'Nomon Island', null, t),
             title,
         };
     }
 
     const {container, pages} = createTabbedSettingsContainer([
-        {name: 'appearance', title: 'Appearance & Behavior', iconName: 'preferences-desktop-appearance-symbolic'},
-        {name: 'modules', title: 'Modules', iconName: 'view-grid-symbolic'},
-        {name: 'shortcuts', title: 'Shortcuts', iconName: 'preferences-desktop-keyboard-shortcuts-symbolic'},
+        {name: 'appearance', title: t('Appearance & Behavior'), iconName: 'preferences-desktop-appearance-symbolic'},
+        {name: 'modules', title: t('Modules'), iconName: 'view-grid-symbolic'},
+        {name: 'shortcuts', title: t('Shortcuts'), iconName: 'preferences-desktop-keyboard-shortcuts-symbolic'},
     ]);
     const {
         appearance: appearancePage,
@@ -191,14 +192,14 @@ export function buildIslandSettingsPage({extension, settings, tracker, callbacks
 
     // 1. Appearance & Motion
     const appearanceGroup = new Adw.PreferencesGroup({
-        title: 'Appearance &amp; Motion',
-        description: 'Customize resting layout, media glow color, shell menu palette, animation speed, and dimensions.',
+        title: t('Appearance &amp; Motion'),
+        description: t('Customize resting layout, media glow color, shell menu palette, animation speed, and dimensions.'),
     });
     appearancePage.add(appearanceGroup);
 
     const restingModeRow = new Adw.ComboRow({
-        title: 'Resting Mode',
-        subtitle: 'Choose how the compact pill rests along the top screen edge.',
+        title: t('Resting Mode'),
+        subtitle: t('Choose how the compact pill rests along the top screen edge.'),
         use_markup: false,
     });
     if (typeof Gtk.StringList?.new === 'function' && typeof restingModeRow.set_model === 'function')

@@ -6,5 +6,6 @@
   "shell-version": ["50", "51"],
   "session-modes": ["user", "unlock-dialog"],
   "settings-schema": "org.gnome.shell.extensions.nomon-focus",
+  "gettext-domain": "nomon-focus",
   "version": 1
 }

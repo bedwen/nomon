@@ -768,7 +768,7 @@ for ext_slug in "${!EXT_SCHEMA_DOMAINS[@]}"; do
     fi
 done
 
-# 5b. Validate gettext translation catalogs (extensions/*/po/*.po) when present
+# 5b. Validate gettext translation catalogs (extensions/*/po/*.po and tools/*/po/*.po) when present
 while IFS= read -r -d '' po_dir; do
     ext_slug="$(basename "$(dirname "$po_dir")")"
     if compgen -G "$po_dir/*.po" > /dev/null; then
@@ -791,6 +791,24 @@ while IFS= read -r -d '' po_dir; do
         fi
     fi
 done < <(find "$ROOT_DIR/extensions" -maxdepth 2 -type d -name 'po' -print0 2>/dev/null | sort -z)
+
+while IFS= read -r -d '' po_dir; do
+    if compgen -G "$po_dir/*.po" > /dev/null; then
+        if command -v msgfmt >/dev/null 2>&1; then
+            for po_file in "$po_dir"/*.po; do
+                [[ -f "$po_file" ]] || continue
+                po_rel="${po_file#"$ROOT_DIR"/}"
+                if ! msgfmt --check --output-file=/dev/null -- "$po_file" > "$TMP_MATCHES" 2>&1; then
+                    echo "[ERROR] Invalid gettext catalog ($po_rel):"
+                    cat "$TMP_MATCHES"
+                    ERRORS=$((ERRORS + 1))
+                fi
+            done
+        else
+            missing_tool_issue "Skipping gettext catalog validation (msgfmt is not installed): ${po_dir#"$ROOT_DIR"/}"
+        fi
+    fi
+done < <(find "$ROOT_DIR/tools" -maxdepth 2 -type d -name 'po' -print0 2>/dev/null | sort -z)
 
 # 6. Validate extension stylesheet.css files (balanced braces, closed comments, .nomon-<slug>- prefix scoping)
 while IFS= read -r -d '' css_file; do

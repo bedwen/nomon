@@ -1,0 +1,351 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the nomon-island package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-island\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-02 18:08+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: extensions/island/prefs.js:20
+msgid "Nomon Island Settings"
+msgstr ""
+
+#: extensions/island/prefs.js:21
+msgid ""
+"Configure resting mode, dimensions, compact pill layout, expanded sections, "
+"behavior, and shortcuts in Nomon Manager."
+msgstr ""
+
+#: extensions/island/ui/notificationsSectionView.js:75
+msgid "Notifications"
+msgstr ""
+
+#: extensions/island/ui/notificationsSectionView.js:83
+msgid "Clear"
+msgstr ""
+
+#: extensions/island/ui/notificationsSectionView.js:84
+msgid "Clear all notifications"
+msgstr ""
+
+#: shared/focusTimerLogic.js:194
+msgid "Short Break"
+msgstr ""
+
+#: shared/focusTimerLogic.js:196
+msgid "Long Break"
+msgstr ""
+
+#: shared/focusTimerLogic.js:199
+msgid "Focus"
+msgstr ""
+
+#: shared/prefsBridge.js:257
+msgid ""
+"Nomon Manager could not be found. Launch it with \"make ui\" from the Nomon "
+"repository or install nomon-manager in ~/.local/bin."
+msgstr ""
+
+#: shared/prefsBridge.js:269
+msgid "Could not launch Nomon Manager: {error}"
+msgstr ""
+
+#: shared/prefsBridge.js:346
+msgid "Enabled {name}"
+msgstr ""
+
+#: shared/prefsBridge.js:436
+msgid "Open in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:442
+msgid "Open {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:483
+msgid "Opening Nomon Manager…"
+msgstr ""
+
+#: shared/prefsBridge.js:491
+msgid "Opened in Nomon Manager."
+msgstr ""
+
+#: shared/prefsBridge.js:493
+msgid "Opened {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:498 shared/prefsBridge.js:510
+msgid ""
+"Nomon Manager is unavailable. Run \"make ui\" from the Nomon repository to "
+"edit these settings."
+msgstr ""
+
+#: shared/prefsBridge.js:501
+msgid "Nomon Manager not found"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:6
+msgid "Hide GNOME top panel"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:7
+msgid "Hides the default GNOME top bar while Nomon Island is enabled."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:11
+msgid "Show top panel in Overview"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:12
+msgid ""
+"Temporarily reveals the default top bar when the Activities Overview is open."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:16
+msgid "Auto-hide in fullscreen"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:17
+msgid ""
+"Automatically slides the island out of view when a fullscreen window is "
+"active on the primary monitor. Disable to keep the island always visible "
+"above fullscreen windows without reserving workspace space."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:21
+msgid "Reveal on top-edge hover in fullscreen"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:22
+msgid ""
+"Slides the compact island down when moving the pointer to the top screen "
+"edge during fullscreen."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:26
+msgid "Show workspace indicator in the pill"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:27
+msgid ""
+"Displays the active workspace indicator inside the compact pill. Clicking it "
+"toggles Activities Overview."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:35
+msgid "Workspace indicator style"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:36
+msgid ""
+"Display workspaces as GNOME-style dots with an active dash ('dots') or "
+"numbered pills ('numbers')."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:40
+msgid "Switch workspaces by scrolling on the pill"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:41
+msgid ""
+"Scroll the mouse wheel over the compact pill to switch to the previous or "
+"next workspace."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:45
+msgid "Show system stats in the pill"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:46
+msgid ""
+"Shows live CPU and memory usage inside the compact pill. Sampling only runs "
+"while the island is visible."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:50
+msgid "Show CPU temperature"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:51
+msgid ""
+"Adds the CPU temperature next to the system stats when a supported sensor is "
+"available."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:56
+msgid "System stats update interval"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:57
+msgid "Seconds between system stats samples (higher values use less CPU)."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:61
+msgid "Expand on hover"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:62
+msgid "Smoothly expands the island when hovering over it with the pointer."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:66
+msgid "Show live push notifications in island"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:67
+msgid "Temporarily morphs the island to preview incoming notifications."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:71
+msgid "Match Quick Settings & Calendar theme"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:72
+msgid ""
+"Styles Quick Settings and Calendar popups with Nomon Island's dark obsidian "
+"palette."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:76
+msgid "Toggle Nomon Island shortcut"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:77
+msgid ""
+"Global shortcut to reveal the compact pill in fullscreen or toggle the "
+"island."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:81
+msgid "Toggle Nomon Shelf shortcut"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:82
+msgid ""
+"Global shortcut to open or close the floating Nomon Shelf slot drawer "
+"beneath the pill."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:86
+msgid "Slim top-hugging mode"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:87
+msgid ""
+"Attaches a slimmer compact pill flush against the top screen edge with flat "
+"top corners without reserving workspace space."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:91
+msgid "Micro-capsule resting mode"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:92
+msgid ""
+"Shrinks the idle island into a tiny floating micro-capsule showing workspace "
+"dots and subtle status indicators; hover to reveal the full compact pill."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:97
+msgid "Top margin"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:98
+msgid "Vertical distance in pixels between the top screen edge and the island."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:103
+msgid "Compact pill width"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:104
+msgid "Width of the island in pixels when idle."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:109
+msgid "Compact height"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:110
+msgid "Height of the island pill in compact mode (pixels)."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:115
+msgid "Expanded card width"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:116
+msgid "Width of the island in pixels when expanded."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:121
+msgid "Animation duration scale"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:122
+msgid ""
+"Duration multiplier for morph and spring transitions (0.5 = 2x faster, 1.0 = "
+"normal, 2.0 = 2x slower)."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:126
+msgid "Compact pill items and order"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:127
+msgid ""
+"Ordered list of compact pill modules and quick icons shown in the Nomon "
+"Island pill."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:131
+msgid "Expanded island sections"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:132
+msgid ""
+"Optional sections shown inside the expanded Nomon Island view. Active media, "
+"unread notifications, and active Focus timers appear automatically."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:136
+msgid "Show per-application audio mixer"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:137
+msgid ""
+"Shows a collapsible per-application audio mixer button in the expanded "
+"volume card whenever applications are playing audio."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:141
+msgid "Fetch remote album art"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:142
+msgid ""
+"Nomon runs offline by default. Enable this to allow Nomon Island to fetch "
+"remote HTTPS MPRIS album art over the network; local file:// artwork always "
+"loads offline."
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:146
+msgid "Compact media glow color"
+msgstr ""
+
+#: extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml:147
+msgid ""
+"Hex accent color (#RRGGBB) used for the compact pill media badge and ambient "
+"fade glow."
+msgstr ""

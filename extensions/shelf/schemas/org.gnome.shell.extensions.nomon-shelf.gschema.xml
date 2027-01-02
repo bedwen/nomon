@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<schemalist>
+<schemalist gettext-domain="nomon-shelf">
   <schema id="org.gnome.shell.extensions.nomon-shelf" path="/org/gnome/shell/extensions/nomon-shelf/">
     <key name="slot-count" type="i">
       <default>5</default>

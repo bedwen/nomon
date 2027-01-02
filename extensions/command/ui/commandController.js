@@ -49,6 +49,7 @@ export class CommandController {
         this._activeCategories = null;
 
         this._view = new CommandPaletteView(tracker, {
+            translator: this._deps.translator ?? null,
             onQueryChanged: query => {
                 this._clearAutoCloseTimer();
                 this._activateGeneration += 1;

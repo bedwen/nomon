@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<schemalist>
+<schemalist gettext-domain="nomon-inset">
   <schema id="org.gnome.shell.extensions.nomon-inset" path="/org/gnome/shell/extensions/nomon-inset/">
     <key name="inset-enabled" type="b">
       <default>true</default>

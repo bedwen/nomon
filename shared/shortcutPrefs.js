@@ -241,14 +241,18 @@ export function collectExternalShortcutBindings({
  */
 export function openShortcutCaptureDialog({
     parent = null,
-    title = 'Set Shortcut',
+    title = null,
     currentAccelerators = [],
     onCapture,
+    t = null,
 }) {
+    const translate = typeof t === 'function'
+        ? t
+        : (typeof t?.t === 'function' ? t.t : (s => s));
     const dialogTracker = new ResourceTracker();
 
     const dialog = new Gtk.Window({
-        title,
+        title: title || translate('Set Shortcut'),
         modal: true,
         resizable: false,
         default_width: 380,
@@ -265,7 +269,7 @@ export function openShortcutCaptureDialog({
     });
 
     const promptLabel = new Gtk.Label({
-        label: 'Press the new key combination, Backspace to clear, or Esc to cancel.',
+        label: translate('Press the new key combination, Backspace to clear, or Esc to cancel.'),
         wrap: true,
         justify: Gtk.Justification.CENTER,
         use_markup: false,
@@ -275,14 +279,14 @@ export function openShortcutCaptureDialog({
     const previewLabel = new Gtk.Label({
         label: currentAccelerators.length > 0
             ? formatAcceleratorLabel(currentAccelerators[0])
-            : 'Disabled',
+            : translate('Disabled'),
         css_classes: ['title-3'],
         use_markup: false,
     });
     box.append(previewLabel);
 
     const hintLabel = new Gtk.Label({
-        label: 'Include a modifier key (Super, Ctrl, or Alt) or use a function key (F1–F35).',
+        label: translate('Include a modifier key (Super, Ctrl, or Alt) or use a function key (F1–F35).'),
         wrap: true,
         justify: Gtk.Justification.CENTER,
         css_classes: ['dimmed', 'caption'],
@@ -291,7 +295,7 @@ export function openShortcutCaptureDialog({
     box.append(hintLabel);
 
     const cancelBtn = new Gtk.Button({
-        label: 'Cancel',
+        label: translate('Cancel'),
         halign: Gtk.Align.CENTER,
     });
     box.append(cancelBtn);
@@ -333,7 +337,7 @@ export function openShortcutCaptureDialog({
 
         const accel = Gtk.accelerator_name(keyval, mods);
         if (!isValidAcceleratorString(accel)) {
-            hintLabel.label = 'Add a modifier key (Super, Ctrl, or Alt) or choose a function key.';
+            hintLabel.label = translate('Add a modifier key (Super, Ctrl, or Alt) or choose a function key.');
             return true;
         }
 
@@ -370,7 +374,11 @@ export function createShortcutRow({
     defaultBinding = null,
     onChanged = null,
     row: existingRow = null,
+    t = null,
 }) {
+    const translate = typeof t === 'function'
+        ? t
+        : (typeof t?.t === 'function' ? t.t : (s => s));
     const row = existingRow || new Adw.ActionRow({use_markup: false});
     row.set_title(title);
     row.set_subtitle(subtitle);
@@ -382,26 +390,28 @@ export function createShortcutRow({
     });
 
     const setBtn = new Gtk.Button({
-        label: 'Set',
+        label: translate('Set'),
         valign: Gtk.Align.CENTER,
     });
-    setBtn.set_tooltip_text?.(`Capture a new shortcut for ${title}`);
+    setBtn.set_tooltip_text?.(translate('Capture a new shortcut for {title}').replace('{title}', title));
 
     const resetBtn = new Gtk.Button({
         icon_name: 'view-refresh-symbolic',
         valign: Gtk.Align.CENTER,
         css_classes: ['flat'],
     });
-    resetBtn.set_tooltip_text?.(`Reset ${title} to default`);
-    resetBtn.update_property?.([Gtk.AccessibleProperty.LABEL], [`Reset ${title} to default`]);
+    const resetLabel = translate('Reset {title} to default').replace('{title}', title);
+    resetBtn.set_tooltip_text?.(resetLabel);
+    resetBtn.update_property?.([Gtk.AccessibleProperty.LABEL], [resetLabel]);
 
     const clearBtn = new Gtk.Button({
         icon_name: 'edit-clear-symbolic',
         valign: Gtk.Align.CENTER,
         css_classes: ['flat'],
     });
-    clearBtn.set_tooltip_text?.(`Disable ${title}`);
-    clearBtn.update_property?.([Gtk.AccessibleProperty.LABEL], [`Disable ${title}`]);
+    const disableLabel = translate('Disable {title}').replace('{title}', title);
+    clearBtn.set_tooltip_text?.(disableLabel);
+    clearBtn.update_property?.([Gtk.AccessibleProperty.LABEL], [disableLabel]);
 
     const controlsBox = new Gtk.Box({
         orientation: Gtk.Orientation.HORIZONTAL,
@@ -420,11 +430,11 @@ export function createShortcutRow({
 
     const updateVisuals = () => {
         const current = getAccelerators();
-        badgeLabel.label = current.length > 0 ? formatAcceleratorLabel(current[0]) : 'Disabled';
+        badgeLabel.label = current.length > 0 ? formatAcceleratorLabel(current[0]) : translate('Disabled');
         clearBtn.sensitive = current.length > 0;
 
         if (activeConflicts.length > 0) {
-            const warning = formatShortcutConflictSummary(activeConflicts);
+            const warning = formatShortcutConflictSummary(activeConflicts, translate);
             row.set_subtitle(subtitle ? `${subtitle} — ${warning}` : warning);
             row.add_css_class?.('warning');
         } else {
@@ -452,6 +462,7 @@ export function createShortcutRow({
             title,
             currentAccelerators: getAccelerators(),
             onCapture: next => applyAccelerators(next),
+            t: translate,
         });
     });
 

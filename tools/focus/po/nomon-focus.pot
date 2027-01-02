@@ -1,0 +1,383 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the nomon-focus package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-focus\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-02 18:08+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: tools/focus/ui/focusSetupDialog.js:44 tools/focus/ui/focusSetupDialog.js:69
+msgid "Welcome to Nomon Focus"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:58
+msgid "Skip"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:59
+msgid "Skip setup and keep current settings"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:61
+msgid "Skip setup wizard"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:70
+msgid "Set up your focus rhythm"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:74
+msgid "Done"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:75 tools/focus/ui/focusSetupDialog.js:78
+msgid "Save settings and finish setup"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:102
+msgid "Timer Durations"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:103
+msgid "Customize your default focus and break intervals."
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:107
+msgid "Focus Duration (min)"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:108
+msgid "Length of each focus session."
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:120
+msgid "Short Break (min)"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:121
+msgid "Length of each short break."
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:133
+msgid "Long Break (min)"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:134
+msgid "Length of each long break."
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:148
+msgid "Alerts &amp; Sound"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:150
+msgid "Control completion sound and break alert presentation."
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:151
+msgid "Control completion sound when a phase finishes."
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:155
+msgid "Completion Sound"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:156
+msgid "Play a gentle sound when a focus or break phase finishes."
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:162
+msgid "Break Alert Style"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:163
+msgid ""
+"Choose a full-screen overlay, a compact banner, or turn break alerts off."
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:176
+msgid "Lockscreen Behavior"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:177
+msgid ""
+"By default, timers keep running in the background while visual overlays stay "
+"hidden."
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:182
+msgid "Pause Timer on Lockscreen"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:183
+msgid "Pause a running timer automatically when locking the screen."
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:190
+msgid "Auto-resume After Unlock"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:191
+msgid "Resume after unlocking only if the timer was paused by the lockscreen."
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:210
+msgid "Shell Integration"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:211
+msgid "Choose how Focus appears alongside Nomon Island."
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:216
+msgid "Island Display Mode"
+msgstr ""
+
+#: tools/focus/ui/focusSetupDialog.js:217
+msgid ""
+"Use a separate companion capsule or integrate inline inside Nomon Island."
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:186
+msgid "Nomon Focus"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:233
+msgid "Run Setup Wizard"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:234
+msgid "Open Full Settings in Manager"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:237
+msgid "Main Menu"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:241
+msgid "Main menu"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:255
+msgid "Shell timer is ready"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:256
+msgid "Switch to Shell"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:266
+msgid "Keep Local"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:268
+msgid "Keep local timer running without switching to Shell"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:271
+msgid "Keep local timer running"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:283 tools/focus/ui/focusWindow.js:291
+msgid "Timer"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:287 tools/focus/ui/focusWindow.js:292
+msgid "Statistics"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:335
+msgid "Synced"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:336
+msgid "Synced with GNOME Shell Focus extension"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:339
+msgid "Timer synced with GNOME Shell extension"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:343 tools/focus/ui/focusWindow.js:353
+msgid "Local"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:345 tools/focus/ui/focusWindow.js:349
+msgid "Running local timer while GNOME Shell extension is available"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:354
+msgid "Running locally (Shell extension not connected)"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:357
+msgid "Running local timer without Shell extension"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:565
+msgid "Active Timer Running"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:566
+msgid "Closing Nomon Focus will stop your local timer session. Close anyway?"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:570
+msgid "Keep Running"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:571
+msgid "Close Window"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:687
+msgid "Set up focus durations and alerts"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:688
+msgid "Customize"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:763 tools/focus/ui/focusWindow.js:766
+msgid "Reset Timer"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:766
+msgid "Reset timer"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:771
+msgid "Start Focus"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:781
+msgid "Extend Session by 5 Minutes"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:788
+msgid "Extend active session by 5 minutes"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:797 tools/focus/ui/focusWindow.js:800
+msgid "Skip Phase"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:800
+msgid "Skip phase"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:806 tools/focus/ui/focusWindow.js:2052
+msgid "Enable Completion Sound"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:809 tools/focus/ui/focusWindow.js:2048
+msgid "Enable completion sound"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:1247
+msgid "Overview"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:1296
+msgid "Today"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:1297
+msgid "Sessions"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:1298
+msgid "Current Streak"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:1299
+msgid "Best Streak"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:2011
+msgid "Pause"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:2013
+msgid "Resume"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:2015
+#, javascript-format
+msgid "Start %s"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:2048
+msgid "Mute completion sound"
+msgstr ""
+
+#: tools/focus/ui/focusWindow.js:2052
+msgid "Mute Completion Sound"
+msgstr ""
+
+#: shared/focusTimerLogic.js:194
+msgid "Short Break"
+msgstr ""
+
+#: shared/focusTimerLogic.js:196
+msgid "Long Break"
+msgstr ""
+
+#: shared/focusTimerLogic.js:199
+msgid "Focus"
+msgstr ""
+
+#: shared/prefsBridge.js:257
+msgid ""
+"Nomon Manager could not be found. Launch it with \"make ui\" from the Nomon "
+"repository or install nomon-manager in ~/.local/bin."
+msgstr ""
+
+#: shared/prefsBridge.js:269
+msgid "Could not launch Nomon Manager: {error}"
+msgstr ""
+
+#: shared/prefsBridge.js:346
+msgid "Enabled {name}"
+msgstr ""
+
+#: shared/prefsBridge.js:436
+msgid "Open in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:442
+msgid "Open {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:483
+msgid "Opening Nomon Manager…"
+msgstr ""
+
+#: shared/prefsBridge.js:491
+msgid "Opened in Nomon Manager."
+msgstr ""
+
+#: shared/prefsBridge.js:493
+msgid "Opened {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:498 shared/prefsBridge.js:510
+msgid ""
+"Nomon Manager is unavailable. Run \"make ui\" from the Nomon repository to "
+"edit these settings."
+msgstr ""
+
+#: shared/prefsBridge.js:501
+msgid "Nomon Manager not found"
+msgstr ""

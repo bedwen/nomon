@@ -11,11 +11,14 @@ import {fillManagerBridgePreferencesWindow} from './lib/shared/prefsBridge.js';
 
 export default class NomonShelfPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
+        this.initTranslations();
+        const _ = s => this.gettext(s);
+
         fillManagerBridgePreferencesWindow({
             window,
             slug: 'shelf',
-            title: 'Nomon Shelf Settings',
-            description: 'Configure staging slots, overflow policy, slot usage behavior, offline storage, and the Shelf shortcut in Nomon Manager.',
+            title: _('Nomon Shelf Settings'),
+            description: _('Configure staging slots, overflow policy, slot usage behavior, offline storage, and the Shelf shortcut in Nomon Manager.'),
             iconName: 'folder-drag-accept-symbolic',
             extensionPath: this.path,
             dependency: {
@@ -23,6 +26,7 @@ export default class NomonShelfPreferences extends ExtensionPreferences {
                 name: 'Nomon Island',
                 dependentName: 'Nomon Shelf',
             },
+            t: _,
         });
     }
 }

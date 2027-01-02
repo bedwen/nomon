@@ -1,0 +1,318 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the nomon-focus package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-focus\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-02 18:08+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: extensions/focus/prefs.js:20
+msgid "Nomon Focus Settings"
+msgstr ""
+
+#: extensions/focus/prefs.js:21
+msgid ""
+"Configure timer durations, quick presets, break alerts, lockscreen rules, "
+"default tags, and shortcuts in Nomon Manager."
+msgstr ""
+
+#: extensions/focus/services/focusFeedbackService.js:32
+msgid "Nomon Focus app unavailable"
+msgstr ""
+
+#: extensions/focus/services/focusFeedbackService.js:33
+msgid ""
+"The nomon-focus companion app is not installed. Run \"make install-focus-"
+"app\" to install it."
+msgstr ""
+
+#: extensions/focus/services/focusFeedbackService.js:50
+msgid "Daily focus goal reached"
+msgstr ""
+
+#: extensions/focus/services/focusFeedbackService.js:51
+#, javascript-format
+msgid "Completed %d of %d focus %s today."
+msgstr ""
+
+#: extensions/focus/services/focusFeedbackService.js:66
+msgid "Nomon Focus timer finished"
+msgstr ""
+
+#: extensions/focus/services/focusFeedbackService.js:76
+msgid "Focus session complete"
+msgstr ""
+
+#: extensions/focus/services/focusFeedbackService.js:77
+#, javascript-format
+msgid "%s complete"
+msgstr ""
+
+#: extensions/focus/services/focusFeedbackService.js:78
+#, javascript-format
+msgid "Ready for %s."
+msgstr ""
+
+#: shared/focusTimerLogic.js:194
+msgid "Short Break"
+msgstr ""
+
+#: shared/focusTimerLogic.js:196
+msgid "Long Break"
+msgstr ""
+
+#: shared/focusTimerLogic.js:199
+msgid "Focus"
+msgstr ""
+
+#: shared/prefsBridge.js:257
+msgid ""
+"Nomon Manager could not be found. Launch it with \"make ui\" from the Nomon "
+"repository or install nomon-manager in ~/.local/bin."
+msgstr ""
+
+#: shared/prefsBridge.js:269
+msgid "Could not launch Nomon Manager: {error}"
+msgstr ""
+
+#: shared/prefsBridge.js:346
+msgid "Enabled {name}"
+msgstr ""
+
+#: shared/prefsBridge.js:436
+msgid "Open in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:442
+msgid "Open {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:483
+msgid "Opening Nomon Manager…"
+msgstr ""
+
+#: shared/prefsBridge.js:491
+msgid "Opened in Nomon Manager."
+msgstr ""
+
+#: shared/prefsBridge.js:493
+msgid "Opened {title} in Nomon Manager"
+msgstr ""
+
+#: shared/prefsBridge.js:498 shared/prefsBridge.js:510
+msgid ""
+"Nomon Manager is unavailable. Run \"make ui\" from the Nomon repository to "
+"edit these settings."
+msgstr ""
+
+#: shared/prefsBridge.js:501
+msgid "Nomon Manager not found"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:18
+msgid "Island Display Mode"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:19
+msgid ""
+"Display Focus as a separate companion capsule next to Nomon Island or "
+"integrated directly inside it."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:25
+msgid "Focus Duration (minutes)"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:26
+msgid "Length of each focus session in minutes."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:32
+msgid "Short Break Duration (minutes)"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:33
+msgid "Length of a short break between focus sessions in minutes."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:39
+msgid "Long Break Duration (minutes)"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:40
+msgid "Length of a long break after a full cycle of focus sessions in minutes."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:46
+msgid "Sessions Before Long Break"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:47
+msgid "Number of completed focus sessions before switching to a long break."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:53
+msgid "Daily Focus Goal (sessions)"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:54
+msgid ""
+"Target number of completed focus sessions per day. Set to 0 to disable daily "
+"goal tracking."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:59
+msgid "Automatic Do Not Disturb"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:60
+msgid ""
+"Automatically enable Do Not Disturb during active focus sessions and restore "
+"the previous state afterwards."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:65
+msgid "Auto-start Breaks"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:66
+msgid "Automatically begin the break timer when a focus session finishes."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:71
+msgid "Auto-start Focus"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:72
+msgid "Automatically begin the next focus session when a break finishes."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:77
+msgid "Completion Sound"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:78
+msgid "Play a sound effect when a focus or break phase completes."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:83
+msgid "Phase Notifications"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:84
+msgid "Show a desktop notification when a focus or break phase completes."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:89
+msgid "Break Alert Style"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:90
+msgid ""
+"Choose how break alerts appear when a focus session finishes: full-screen "
+"overlay, compact banner, or off."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:95
+msgid "Pause Timer on Lockscreen"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:96
+msgid ""
+"Automatically pause a running timer when the screen locks instead of keeping "
+"it ticking."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:101
+msgid "Auto-resume After Unlock"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:102
+msgid ""
+"Automatically resume a timer after unlocking only when it was paused by the "
+"lockscreen."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:107
+msgid "Default Session Tag"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:108
+msgid "Default label assigned to newly started focus sessions."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:114
+msgid "Standalone Top Margin"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:115
+msgid "Vertical gap below the top panel in standalone fallback mode (pixels)."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:120
+msgid "First-Run Setup Completed"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:121
+msgid ""
+"Whether the Nomon Focus first-run setup wizard has been completed or skipped."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:126
+msgid "Toggle Focus Timer Shortcut"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:127
+msgid "Global keyboard shortcut to start or pause the active focus timer."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:132
+msgid "Focus Layout Mode (Focus ↔ Inset)"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:133
+msgid ""
+"Automatically apply a distraction-free Nomon Inset layout profile during "
+"active focus sessions and restore the previous layout on break or stop."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:138
+msgid "Inset Focus Layout Profile"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:139
+msgid ""
+"Profile identifier passed to org.nomon.Inset.ApplyProfile when Focus Layout "
+"Mode is enabled."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:144
+msgid "Prayer-Aware Pomodoro (Salah ↔ Focus)"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:145
+msgid ""
+"Check upcoming prayer time via org.nomon.Salah before starting a focus "
+"session and suggest a shorter session when needed."
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:151
+msgid "Prayer Buffer Minutes"
+msgstr ""
+
+#: extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml:152
+msgid ""
+"Minutes of buffer reserved before the next prayer time when suggesting an "
+"adjusted focus session duration."
+msgstr ""

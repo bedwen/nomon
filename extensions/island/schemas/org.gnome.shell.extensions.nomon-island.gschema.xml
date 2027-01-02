@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<schemalist>
+<schemalist gettext-domain="nomon-island">
   <schema id="org.gnome.shell.extensions.nomon-island" path="/org/gnome/shell/extensions/nomon-island/">
     <key name="hide-top-panel" type="b">
       <default>true</default>

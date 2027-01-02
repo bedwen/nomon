@@ -93,6 +93,12 @@ function getFocusedWindowWmClass() {
 
 export default class NomonTouchpadExtension extends Extension {
     enable() {
+        this.initTranslations();
+        this._translator = {
+            t: s => this.gettext(s),
+            tn: (s, p, n) => this.ngettext(s, p, n),
+            tp: (ctx, s) => this.pgettext(ctx, s),
+        };
         this._tracker = new ResourceTracker();
         this._settings = this.getSettings();
         new ShellThemeService(this._tracker, 'touchpad');
@@ -292,9 +298,9 @@ export default class NomonTouchpadExtension extends Extension {
                 this._physicalFallbackNotified = true;
                 try {
                     Main.notify?.(
-                        decision.notificationTitle || 'Nomon Touchpad — Gesture Mode Fallback',
+                        decision.notificationTitle || this._translator.t('Nomon Touchpad — Gesture Mode Fallback'),
                         decision.notificationBody ||
-                            'Physical surface capture is unavailable; switched to Gesture mode. Open Touchpad Settings → Permissions in Nomon Manager to review udev access.'
+                            this._translator.t('Physical surface capture is unavailable; switched to Gesture mode. Open Touchpad Settings → Permissions in Nomon Manager to review udev access.')
                     );
                 } catch {
                     // Notification service unavailable

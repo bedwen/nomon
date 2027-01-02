@@ -1,0 +1,32 @@
+# French translations for nomon-island package.
+# Copyright (C) 2027 Nomon Contributors
+# This file is distributed under the same license as the nomon-island package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-island\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-02 00:00+0000\n"
+"PO-Revision-Date: 2027-01-02 00:00+0000\n"
+"Last-Translator: Nomon Contributors\n"
+"Language-Team: French\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Nomon Island Settings"
+msgstr "Paramètres de Nomon Island"
+
+msgid "Configure resting mode, dimensions, compact pill layout, expanded sections, behavior, and shortcuts in Nomon Manager."
+msgstr "Configurez le mode repos, les dimensions, la disposition de la pilule compacte, les sections étendues, le comportement et les raccourcis dans Nomon Manager."
+
+msgid "Notifications"
+msgstr "Notifications"
+
+msgid "Clear"
+msgstr "Effacer"
+
+msgid "Clear all notifications"
+msgstr "Effacer toutes les notifications"

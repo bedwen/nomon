@@ -61,18 +61,19 @@ const SYNERGY_INSET_PROFILES = [
  * @param {object} [options.callbacks={}]
  * @returns {{widget: Adw.PreferencesPage|Adw.StatusPage, title: string}}
  */
-export function buildFocusSettingsPage({extension, settings, tracker, callbacks = {}} = {}) {
+export function buildFocusSettingsPage({extension, settings, tracker, callbacks = {}, translator = null, t: tFn = null} = {}) {
+    const t = typeof translator?.t === 'function' ? translator.t : (typeof tFn === 'function' ? tFn : (s => s));
     if (!settings) {
         return {
-            widget: createUnavailableSettingsPage(extension?.name || 'Nomon Focus'),
-            title: PAGE_TITLE,
+            widget: createUnavailableSettingsPage(extension?.name || 'Nomon Focus', null, t),
+            title: t(PAGE_TITLE),
         };
     }
 
     const {container, pages} = createTabbedSettingsContainer([
-        {name: 'timer', title: 'Timer & Appearance', iconName: 'preferences-system-time-symbolic'},
-        {name: 'automation', title: 'Automation & Lockscreen', iconName: 'system-lock-screen-symbolic'},
-        {name: 'integrations', title: 'Integrations & Shortcut', iconName: 'preferences-desktop-keyboard-shortcuts-symbolic'},
+        {name: 'timer', title: t('Timer & Appearance'), iconName: 'preferences-system-time-symbolic'},
+        {name: 'automation', title: t('Automation & Lockscreen'), iconName: 'system-lock-screen-symbolic'},
+        {name: 'integrations', title: t('Integrations & Shortcut'), iconName: 'preferences-desktop-keyboard-shortcuts-symbolic'},
     ]);
     const {
         timer: timerPage,
@@ -82,13 +83,13 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
 
     // 1. Appearance & Defaults
     const appearanceGroup = new Adw.PreferencesGroup({
-        title: 'Appearance &amp; Defaults',
-        description: 'Choose how the live countdown appears alongside Nomon Island and set your default session tag.',
+        title: t('Appearance &amp; Defaults'),
+        description: t('Choose how the live countdown appears alongside Nomon Island and set your default session tag.'),
     });
 
     const modeRow = new Adw.ComboRow({
-        title: 'Island Display Mode',
-        subtitle: 'Show Focus as a separate companion capsule next to Nomon Island or integrated inline.',
+        title: t('Island Display Mode'),
+        subtitle: t('Show Focus as a separate companion capsule next to Nomon Island or integrated inline.'),
         use_markup: false,
     });
     bindComboRow(tracker, modeRow, settings, 'display-mode', DISPLAY_MODES);
@@ -387,7 +388,7 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
 
     return {
         widget: container,
-        title: PAGE_TITLE,
+        title: t(PAGE_TITLE),
         onSynergyUpdate: integrationsCard.update,
     };
 }
