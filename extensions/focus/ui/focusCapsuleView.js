@@ -24,6 +24,7 @@ import {
     formatTimeRemaining,
 } from '../lib/shared/focusTimerLogic.js';
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {getStageScaleFactor, resolveMonitorScaleFactor} from '../lib/shared/popupModal.js';
 import {
     FOCUS_PRESENTATION_MODES,
     computeCapsulePosition,
@@ -285,9 +286,10 @@ export class FocusCapsuleView {
 
     _getScaleFactor() {
         try {
-            const themeContext = St.ThemeContext.get_for_stage(global.stage);
-            const factor = themeContext?.scale_factor ?? 1;
-            return Number.isFinite(factor) && factor > 0 ? factor : 1;
+            return resolveMonitorScaleFactor({
+                monitor: Main.layoutManager?.primaryMonitor ?? null,
+                stageScaleFactor: getStageScaleFactor(St, globalThis.global?.stage ?? null),
+            });
         } catch {
             return 1;
         }

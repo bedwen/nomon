@@ -15,6 +15,7 @@
 import Atk from 'gi://Atk';
 import Cairo from 'cairo';
 import Clutter from 'gi://Clutter';
+import Mtk from 'gi://Mtk';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
@@ -31,9 +32,11 @@ import {
     animatePopupClose,
     animatePopupOpen,
     destroyTopChromeActor,
+    getMonitorAtPoint,
     getStageScaleFactor,
     mountTopChromeActor,
     observeStageScaleFactor,
+    resolveMonitorScaleFactor,
 } from '../lib/shared/popupModal.js';
 import {
     OUTER_RING_INNER,
@@ -170,8 +173,46 @@ export class RadialMenuView {
             this._canvas?.queue_repaint?.();
     }
 
-    _getScaleFactor() {
-        return normalizeScaleFactor(getStageScaleFactor(St, global.stage));
+    _getScaleFactor(x = this._lastPointerX, y = this._lastPointerY) {
+        try {
+            const stageScaleFactor = getStageScaleFactor(St, globalThis.global?.stage ?? null);
+            const display = globalThis.global?.display ?? null;
+            let px = x;
+            let py = y;
+            if (!Number.isFinite(px) || !Number.isFinite(py)) {
+                const coords = globalThis.global?.get_pointer?.();
+                if (Array.isArray(coords) && coords.length >= 2) {
+                    px = coords[0];
+                    py = coords[1];
+                }
+            }
+
+            let idx = Main.layoutManager?.primaryIndex ?? 0;
+            if (Mtk?.Rectangle && Number.isFinite(px) && Number.isFinite(py)) {
+                const rect = new Mtk.Rectangle({
+                    x: Math.round(px),
+                    y: Math.round(py),
+                    width: 1,
+                    height: 1,
+                });
+                const found = display?.get_monitor_index_for_rect?.(rect);
+                if (Number.isInteger(found) && found >= 0)
+                    idx = found;
+            }
+
+            const displayScale = display?.get_monitor_scale?.(idx);
+            const monitor = Number.isFinite(displayScale) && displayScale > 0
+                ? {geometry_scale: displayScale}
+                : getMonitorAtPoint(px, py, {
+                    layoutManager: Main.layoutManager,
+                    display,
+                    Mtk,
+                });
+
+            return normalizeScaleFactor(resolveMonitorScaleFactor({monitor, stageScaleFactor}));
+        } catch {
+            return 1;
+        }
     }
 
     _applyCanvasScale() {
@@ -183,7 +224,7 @@ export class RadialMenuView {
     }
 
     _onScaleFactorChanged() {
-        const nextScale = this._getScaleFactor();
+        const nextScale = this._getScaleFactor(this._lastPointerX, this._lastPointerY);
         if (nextScale === this._scaleFactor)
             return;
         this._scaleFactor = nextScale;
@@ -388,7 +429,7 @@ export class RadialMenuView {
         this._keyboardFocus = false;
         this._busy = false;
 
-        this._scaleFactor = this._getScaleFactor();
+        this._scaleFactor = this._getScaleFactor(pointerX, pointerY);
         this._applyCanvasScale();
         const metrics = getScaledRadialMetrics(this._scaleFactor);
         this._lastPointerX = pointerX;

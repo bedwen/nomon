@@ -2405,12 +2405,13 @@ describe('12. Inline Notification Group Expansion, Safe Dismiss & Unified Topbar
             'extensions/island/extension.js must wire separate single-notification and clear-group handlers'
         );
 
-        // ExpandedUnifiedBar: caps WorkspaceSectionView max-width when both sections are visible
+        // ExpandedUnifiedBar: caps WorkspaceSectionView logical max-width without pre-multiplying by getScaleFactor
         assert(
-            expandedSrc.includes('UNIFIED_LEFT_MAX_WIDTH_PX') &&
-            expandedSrc.includes('max-width: ${maxWidthPx}px;') &&
-            expandedSrc.includes('this._leftSection.actor.set_style(null)'),
-            'ExpandedUnifiedBar must cap left workspace section max-width when both sections are visible'
+            expandedSrc.includes('const UNIFIED_LEFT_MAX_WIDTH_PX = 156;') &&
+            expandedSrc.includes('this._leftSection.actor.set_style(`max-width: ${UNIFIED_LEFT_MAX_WIDTH_PX}px;`);') &&
+            !expandedSrc.includes('UNIFIED_LEFT_MAX_WIDTH_PX * getScaleFactor') &&
+            expandedSrc.includes('this._leftSection.actor.set_style(null);'),
+            'ExpandedUnifiedBar must set unscaled logical max-width: 156px; when both sections are visible so StThemeNode scales it once'
         );
 
         // InsetControlsView: Pango ellipsize + HoverTooltipController

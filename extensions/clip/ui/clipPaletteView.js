@@ -10,6 +10,7 @@
 import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import Mtk from 'gi://Mtk';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
@@ -26,9 +27,11 @@ import {
     animatePopupClose,
     animatePopupOpen,
     destroyTopChromeActor,
+    getMonitorAtPoint,
     getStageScaleFactor,
     mountTopChromeActor,
     observeStageScaleFactor,
+    resolveMonitorScaleFactor,
 } from '../lib/shared/popupModal.js';
 import {formatFullPreviewText, parseColorLiteral} from '../logic/clipClassifier.js';
 import {
@@ -709,14 +712,40 @@ export class ClipPaletteView {
         mountTopChromeActor(this._root, Main.layoutManager, POPUP_CHROME_OPTIONS);
     }
 
-    _getScaleFactor() {
-        return getStageScaleFactor(St, global.stage);
+    _getScaleFactor(workArea = this._lastWorkArea) {
+        try {
+            const stageScaleFactor = getStageScaleFactor(St, globalThis.global?.stage ?? null);
+            let px = NaN;
+            let py = NaN;
+            if (workArea &&
+                Number.isFinite(workArea.x) &&
+                Number.isFinite(workArea.y) &&
+                Number.isFinite(workArea.width) &&
+                Number.isFinite(workArea.height)) {
+                px = workArea.x + workArea.width / 2;
+                py = workArea.y + workArea.height / 2;
+            } else {
+                const coords = globalThis.global?.get_pointer?.();
+                if (Array.isArray(coords) && coords.length >= 2) {
+                    px = coords[0];
+                    py = coords[1];
+                }
+            }
+            const monitor = getMonitorAtPoint(px, py, {
+                layoutManager: Main.layoutManager,
+                display: globalThis.global?.display ?? null,
+                Mtk,
+            });
+            return resolveMonitorScaleFactor({monitor, stageScaleFactor});
+        } catch {
+            return 1;
+        }
     }
 
     _applyLayout(workArea) {
         if (!this._root || !workArea)
             return;
-        const scaleFactor = this._getScaleFactor();
+        const scaleFactor = this._getScaleFactor(workArea);
         const rect = computePaletteRect(workArea, {
             scaleFactor,
         });

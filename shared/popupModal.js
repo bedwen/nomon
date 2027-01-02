@@ -17,6 +17,64 @@ export const POPUP_CHROME_OPTIONS = Object.freeze({
 });
 
 /**
+ * Resolves the monitor object containing stage coordinate `(x, y)` using
+ * GNOME Shell 50/51 `Mtk.Rectangle` + `display.get_monitor_index_for_rect`,
+ * falling back to monitor geometry bounds and then `layoutManager.primaryMonitor`.
+ *
+ * @param {number} x
+ * @param {number} y
+ * @param {object} env
+ * @param {object|null|undefined} [env.layoutManager]
+ * @param {object|null|undefined} [env.display]
+ * @param {object|null|undefined} [env.Mtk]
+ * @returns {object|null}
+ */
+export function getMonitorAtPoint(x, y, {layoutManager = null, display = null, Mtk = null} = {}) {
+    if (!layoutManager)
+        return null;
+
+    const monitors = Array.isArray(layoutManager.monitors) ? layoutManager.monitors : null;
+    let idx = Number.isInteger(layoutManager.primaryIndex) ? layoutManager.primaryIndex : 0;
+    let resolved = false;
+
+    try {
+        if (Mtk?.Rectangle && Number.isFinite(x) && Number.isFinite(y)) {
+            const rect = new Mtk.Rectangle({
+                x: Math.round(x),
+                y: Math.round(y),
+                width: 1,
+                height: 1,
+            });
+            const found = display?.get_monitor_index_for_rect?.(rect);
+            if (Number.isInteger(found) && found >= 0) {
+                idx = found;
+                resolved = true;
+            }
+        }
+    } catch {
+        // Fall through to monitor bounds / primaryMonitor fallback
+    }
+
+    if (!resolved && monitors && Number.isFinite(x) && Number.isFinite(y)) {
+        const hitIdx = monitors.findIndex(monitor =>
+            monitor &&
+            Number.isFinite(monitor.x) &&
+            Number.isFinite(monitor.y) &&
+            Number.isFinite(monitor.width) &&
+            Number.isFinite(monitor.height) &&
+            x >= monitor.x &&
+            x < monitor.x + monitor.width &&
+            y >= monitor.y &&
+            y < monitor.y + monitor.height
+        );
+        if (hitIdx >= 0)
+            idx = hitIdx;
+    }
+
+    return monitors?.[idx] ?? layoutManager.primaryMonitor ?? null;
+}
+
+/**
  * Resolves the monitor work area containing the stage coordinate `(x, y)`
  * using GNOME Shell 50/51 `Mtk.Rectangle` + `display.get_monitor_index_for_rect`,
  * falling back safely to `layoutManager.primaryIndex`.
@@ -204,6 +262,35 @@ export function getStageScaleFactor(St, stage) {
     } catch {
         return 1;
     }
+}
+
+/**
+ * Resolves the effective display scale factor for a target monitor in
+ * mixed-DPI and fractional/logical framebuffer setups.
+ * - When both `monitor.geometry_scale` and `stageScaleFactor` are valid
+ *   positive numbers, caps the result to `Math.min(monitorScale, stageScaleFactor)`.
+ * - Falls back to whichever single factor is valid, and finally `1`.
+ *
+ * @param {object} [params]
+ * @param {{geometry_scale?: number}|null|undefined} [params.monitor=null]
+ * @param {number|null|undefined} [params.stageScaleFactor=null]
+ * @returns {number}
+ */
+export function resolveMonitorScaleFactor({monitor = null, stageScaleFactor = null} = {}) {
+    const monitorScale = monitor?.geometry_scale;
+    const hasMonitorScale = Number.isFinite(monitorScale) && monitorScale > 0;
+    const hasStageScale = Number.isFinite(stageScaleFactor) && stageScaleFactor > 0;
+
+    if (hasMonitorScale && hasStageScale)
+        return Math.min(monitorScale, stageScaleFactor);
+
+    if (hasMonitorScale)
+        return monitorScale;
+
+    if (hasStageScale)
+        return stageScaleFactor;
+
+    return 1;
 }
 
 /**
