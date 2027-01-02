@@ -25,6 +25,7 @@ import {
     createColorActionRow,
     createIntSpinRow,
     createShortcutRecorderRow,
+    createTabbedSettingsContainer,
     createUnavailableSettingsPage,
     hasSchemaKey,
     safeGetBoolean,
@@ -177,17 +178,23 @@ export function buildIslandSettingsPage({extension, settings, tracker, callbacks
         };
     }
 
-    const page = new Adw.PreferencesPage({
-        title,
-        icon_name: 'preferences-system-symbolic',
-    });
+    const {container, pages} = createTabbedSettingsContainer([
+        {name: 'appearance', title: 'Appearance & Behavior', iconName: 'preferences-desktop-appearance-symbolic'},
+        {name: 'modules', title: 'Modules', iconName: 'view-grid-symbolic'},
+        {name: 'shortcuts', title: 'Shortcuts', iconName: 'preferences-desktop-keyboard-shortcuts-symbolic'},
+    ]);
+    const {
+        appearance: appearancePage,
+        modules: modulesPage,
+        shortcuts: shortcutsPage,
+    } = pages;
 
     // 1. Appearance & Motion
     const appearanceGroup = new Adw.PreferencesGroup({
         title: 'Appearance &amp; Motion',
         description: 'Customize resting layout, media glow color, shell menu palette, animation speed, and dimensions.',
     });
-    page.add(appearanceGroup);
+    appearancePage.add(appearanceGroup);
 
     const restingModeRow = new Adw.ComboRow({
         title: 'Resting Mode',
@@ -369,7 +376,7 @@ export function buildIslandSettingsPage({extension, settings, tracker, callbacks
         title: 'Behavior &amp; Panel',
         description: 'Control top panel replacement, fullscreen visibility, hover expansion, and notifications.',
     });
-    page.add(behaviorGroup);
+    appearancePage.add(behaviorGroup);
 
     const showPanelInOverviewRow = createBoundSwitchRow({
         tracker,
@@ -452,7 +459,7 @@ export function buildIslandSettingsPage({extension, settings, tracker, callbacks
         title: 'Compact Pill &amp; Expanded Sections',
         description: 'Configure compact pill modules, expanded cards, workspace display, stats, and album art.',
     });
-    page.add(modulesGroup);
+    modulesPage.add(modulesGroup);
 
     const pillLayoutRow = new Adw.ActionRow({
         title: 'Compact Pill Layout',
@@ -637,7 +644,7 @@ export function buildIslandSettingsPage({extension, settings, tracker, callbacks
         title: 'Shortcuts',
         description: 'Configure global keyboard shortcuts for Nomon Island.',
     });
-    page.add(shortcutsGroup);
+    shortcutsPage.add(shortcutsGroup);
 
     shortcutsGroup.add(createShortcutRecorderRow({
         tracker,
@@ -657,7 +664,7 @@ export function buildIslandSettingsPage({extension, settings, tracker, callbacks
     }));
 
     return {
-        widget: page,
+        widget: container,
         title,
     };
 }

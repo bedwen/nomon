@@ -17,6 +17,7 @@ import {
     createBoundSwitchRow,
     createIntSpinRow,
     createShortcutRecorderRow,
+    createTabbedSettingsContainer,
     createUnavailableSettingsPage,
     safeGetBoolean,
     safeGetInt,
@@ -66,10 +67,16 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
         };
     }
 
-    const page = new Adw.PreferencesPage({
-        title: PAGE_TITLE,
-        icon_name: 'preferences-system-time-symbolic',
-    });
+    const {container, pages} = createTabbedSettingsContainer([
+        {name: 'timer', title: 'Timer & Appearance', iconName: 'preferences-system-time-symbolic'},
+        {name: 'automation', title: 'Automation & Lockscreen', iconName: 'system-lock-screen-symbolic'},
+        {name: 'integrations', title: 'Integrations & Shortcut', iconName: 'preferences-desktop-keyboard-shortcuts-symbolic'},
+    ]);
+    const {
+        timer: timerPage,
+        automation: automationPage,
+        integrations: integrationsPage,
+    } = pages;
 
     // 1. Appearance & Defaults
     const appearanceGroup = new Adw.PreferencesGroup({
@@ -106,7 +113,7 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
         validate: v => typeof v === 'string' && v.trim().length > 0 && v.length <= 48,
     });
     appearanceGroup.add(tagRow);
-    page.add(appearanceGroup);
+    timerPage.add(appearanceGroup);
 
     // 2. Timer Durations & Quick Presets
     const durationsGroup = new Adw.PreferencesGroup({
@@ -230,7 +237,7 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
         upper: 24,
         pageIncrement: 4,
     }));
-    page.add(durationsGroup);
+    timerPage.add(durationsGroup);
 
     // 3. Automation & Break Alerts
     const behaviorGroup = new Adw.PreferencesGroup({
@@ -281,7 +288,7 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
     });
     bindComboRow(tracker, breakAlertRow, settings, 'break-alert-mode', BREAK_ALERT_MODES);
     behaviorGroup.add(breakAlertRow);
-    page.add(behaviorGroup);
+    automationPage.add(behaviorGroup);
 
     // 4. Lockscreen Rules
     const lockscreenGroup = new Adw.PreferencesGroup({
@@ -309,7 +316,7 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
     autoResumeRow.sensitive = safeGetBoolean(settings, 'pause-on-lockscreen', false);
     lockscreenGroup.add(pauseLockRow);
     lockscreenGroup.add(autoResumeRow);
-    page.add(lockscreenGroup);
+    automationPage.add(lockscreenGroup);
 
     // 5. Companion Integrations
     const integrationsGroup = new Adw.PreferencesGroup({
@@ -337,7 +344,7 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
         pageIncrement: 5,
         defaultValue: 3,
     }));
-    page.add(integrationsGroup);
+    integrationsPage.add(integrationsGroup);
 
     // 6. Keyboard Shortcut
     const shortcutGroup = new Adw.PreferencesGroup({
@@ -354,10 +361,10 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
         excludeSchemaId: 'org.gnome.shell.extensions.nomon-focus',
         onShortcutChanged: callbacks?.onShortcutChanged ?? null,
     }));
-    page.add(shortcutGroup);
+    integrationsPage.add(shortcutGroup);
 
     return {
-        widget: page,
+        widget: container,
         title: PAGE_TITLE,
     };
 }

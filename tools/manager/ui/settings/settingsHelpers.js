@@ -681,6 +681,70 @@ export function createShortcutRecorderRow({
 export {formatBindingsDisplay};
 
 /**
+ * Disables nested vertical/horizontal scrollbars inside an `Adw.PreferencesPage`
+ * when embedded inside an outer scrollable container such as Nomon Manager.
+ *
+ * @param {Adw.PreferencesPage} prefPage
+ */
+export function disableNestedPreferencesScroll(prefPage) {
+    const innerScroll = prefPage?.get_first_child?.();
+    if (innerScroll && typeof innerScroll.set_policy === 'function') {
+        innerScroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER);
+        innerScroll.set_propagate_natural_height?.(true);
+    }
+}
+
+/**
+ * Creates a tabbed settings container with an `Adw.ViewSwitcher` and
+ * `Adw.ViewStack`, adding one `Adw.PreferencesPage` per tab with nested
+ * scrolling disabled so the outer Manager scroll view remains the sole scroller.
+ *
+ * @param {Array<{name: string, title: string, iconName: string}>} tabs
+ * @returns {{container: Gtk.Box, viewStack: Adw.ViewStack, pages: Record<string, Adw.PreferencesPage>}}
+ */
+export function createTabbedSettingsContainer(tabs) {
+    const container = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 8,
+        hexpand: true,
+    });
+
+    const viewStack = new Adw.ViewStack({
+        hexpand: true,
+        vhomogeneous: false,
+    });
+
+    if (Adw.ViewSwitcher) {
+        const switcher = new Adw.ViewSwitcher({
+            stack: viewStack,
+            policy: Adw.ViewSwitcherPolicy?.AUTO ?? 0,
+            halign: Gtk.Align.CENTER,
+            margin_bottom: 4,
+        });
+        container.append(switcher);
+    }
+    container.append(viewStack);
+
+    const pages = {};
+    for (const tab of tabs) {
+        const prefPage = new Adw.PreferencesPage({
+            title: tab.title,
+            icon_name: tab.iconName,
+        });
+        disableNestedPreferencesScroll(prefPage);
+        viewStack.add_titled_with_icon(
+            prefPage,
+            tab.name,
+            tab.title,
+            tab.iconName
+        );
+        pages[tab.name] = prefPage;
+    }
+
+    return {container, viewStack, pages};
+}
+
+/**
  * Fallback status page shown when an extension's GSettings schema is not
  * currently installed or readable.
  */

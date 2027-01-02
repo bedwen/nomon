@@ -572,6 +572,342 @@ describe('NomonManagerWindow In-Page Settings Search', () => {
         assertEqual(insetSettings._listenerCount(), 0);
         assertEqual(shelfSettings._listenerCount(), 0);
     });
+
+    test('Salah, Island, File, and Focus settings pages render 3 Adw.ViewStack tabs with disabled nested scroll', () => {
+        if (!ensureAdwDisplayReady())
+            return;
+
+        const cases = [
+            {
+                uuid: 'salah@nomon.local',
+                name: 'Nomon Salah',
+                initial: {
+                    'location-configured': true,
+                    'latitude': 51.5074,
+                    'longitude': -0.1278,
+                    'elevation-meters': 11,
+                    'calculation-method': 'MWL',
+                    'madhab': 'STANDARD',
+                    'high-latitude-rule': 'AUTO',
+                    'rounding-mode': 'NEAREST',
+                    'hijri-adjustment': 0,
+                    'reminder-enabled': true,
+                    'reminder-minutes': 15,
+                    'notify-at-time': true,
+                    'sound-enabled': false,
+                    'silent-mode-enabled': false,
+                },
+                expectedTabs: [
+                    {name: 'location', title: 'Location & Times'},
+                    {name: 'calculation', title: 'Calculation & Offsets'},
+                    {name: 'notifications', title: 'Notifications & Silent'},
+                ],
+                expectedGroupCounts: {location: 3, calculation: 2, notifications: 2},
+            },
+            {
+                uuid: 'island@nomon.local',
+                name: 'Nomon Island',
+                initial: {
+                    'top-hugging-mode': false,
+                    'micro-pill-mode': false,
+                    'animation-speed': 1.0,
+                    'pill-items': ['workspace', 'media', 'clock', 'notifications', 'battery'],
+                    'expanded-sections': ['workspaces', 'volume'],
+                    'show-workspace-indicator': true,
+                    'workspace-indicator-style': 'numbers',
+                    'show-system-stats': false,
+                    'stats-show-temperature': false,
+                    'stats-update-interval': 2,
+                    'toggle-island-shortcut': ['<Super><Alt>i'],
+                },
+                expectedTabs: [
+                    {name: 'appearance', title: 'Appearance & Behavior'},
+                    {name: 'modules', title: 'Modules'},
+                    {name: 'shortcuts', title: 'Shortcuts'},
+                ],
+                expectedGroupCounts: {appearance: 2, modules: 1, shortcuts: 1},
+            },
+            {
+                uuid: 'file@nomon.local',
+                name: 'Nomon File',
+                initial: {
+                    'toggle-file-shortcut': ['<Super><Shift>f'],
+                    'trigger-modifier': 'super',
+                    'enable-drag-drop-capsule': true,
+                    'output-suffix': '-nomon',
+                    'prefer-direct-conversion-name': true,
+                    'image-resize-preset': 'web',
+                    'pdf-compress-preset': 'ebook',
+                    'video-compress-preset': '1080p',
+                    'command-timeout-seconds': 120,
+                    'max-file-size-mb': 512,
+                    'notify-tool-updates': true,
+                    'nautilus-integration-enabled': false,
+                    'custom-workflows-json': '[]',
+                },
+                expectedTabs: [
+                    {name: 'general', title: 'General & Output'},
+                    {name: 'recipes', title: 'Custom Recipes'},
+                    {name: 'limits', title: 'Limits & Integration'},
+                ],
+                expectedGroupCounts: {general: 2, recipes: 1, limits: 2},
+            },
+            {
+                uuid: 'focus@nomon.local',
+                name: 'Nomon Focus',
+                initial: {
+                    'display-mode': 'companion',
+                    'top-margin': 6,
+                    'default-tag': 'Deep Work',
+                    'focus-duration-min': 25,
+                    'short-break-min': 5,
+                    'long-break-min': 15,
+                    'sessions-before-long-break': 4,
+                    'daily-goal-sessions': 4,
+                    'auto-dnd': true,
+                    'break-alert-mode': 'overlay',
+                    'pause-on-lockscreen': false,
+                    'auto-resume-after-unlock': false,
+                    'synergy-inset-focus-profile': 'zen',
+                    'synergy-salah-buffer-minutes': 3,
+                    'toggle-focus-shortcut': ['<Super><Alt>f'],
+                },
+                expectedTabs: [
+                    {name: 'timer', title: 'Timer & Appearance'},
+                    {name: 'automation', title: 'Automation & Lockscreen'},
+                    {name: 'integrations', title: 'Integrations & Shortcut'},
+                ],
+                expectedGroupCounts: {timer: 2, automation: 2, integrations: 2},
+            },
+        ];
+
+        for (const spec of cases) {
+            const tracker = new ResourceTracker();
+            const settings = createMockGSettings(spec.initial);
+            const built = buildExtensionSettingsPage({
+                uuid: spec.uuid,
+                extension: makeExt(spec.uuid, spec.name),
+                settings,
+                tracker,
+            });
+            assert(built && built.widget, `Expected built settings page for ${spec.uuid}`);
+
+            const stacks = findWidgets(built.widget, w => w instanceof Adw.ViewStack);
+            assertEqual(stacks.length, 1, `Expected a single Adw.ViewStack for ${spec.uuid}`);
+            const switchers = findWidgets(built.widget, w => w instanceof Adw.ViewSwitcher);
+            assertEqual(switchers.length, 1, `Expected an Adw.ViewSwitcher for ${spec.uuid}`);
+
+            const pages = getStackPages(stacks[0]);
+            assertDeepEqual(
+                pages.map(p => ({name: p.name, title: p.title})),
+                spec.expectedTabs,
+                `Expected exact 3-tab structure for ${spec.uuid}`
+            );
+            assertEqual(stacks[0].get_visible_child_name(), spec.expectedTabs[0].name);
+
+            for (const p of pages) {
+                const groups = findWidgets(p.child, w => w instanceof Adw.PreferencesGroup);
+                assertEqual(
+                    groups.length,
+                    spec.expectedGroupCounts[p.name],
+                    `Expected group count on ${spec.uuid} tab ${p.name}`
+                );
+                const innerScroll = p.child.get_first_child?.();
+                if (innerScroll && typeof innerScroll.get_policy === 'function') {
+                    const [hPolicy, vPolicy] = innerScroll.get_policy();
+                    assertEqual(hPolicy, Gtk.PolicyType.NEVER, `Expected horizontal nested scroll disabled on ${spec.uuid}/${p.name}`);
+                    assertEqual(vPolicy, Gtk.PolicyType.NEVER, `Expected vertical nested scroll disabled on ${spec.uuid}/${p.name}`);
+                }
+            }
+
+            tracker.dispose();
+            assertEqual(settings._listenerCount(), 0, `Expected zero leaked listeners for ${spec.uuid}`);
+        }
+    });
+
+    test('in-page settings search matches PreferencesGroup titles and descriptions, updates badges, auto-switches tabs, and restores state', () => {
+        if (!ensureAdwDisplayReady())
+            return;
+
+        const tracker = new ResourceTracker();
+        const app = new Adw.Application({application_id: 'local.nomon.Manager.TestGroupSearch'});
+
+        const salahSettings = createMockGSettings({
+            'location-configured': true,
+            'latitude': 51.5074,
+            'longitude': -0.1278,
+            'elevation-meters': 11,
+            'calculation-method': 'MWL',
+            'madhab': 'STANDARD',
+            'high-latitude-rule': 'AUTO',
+            'rounding-mode': 'NEAREST',
+            'hijri-adjustment': 0,
+            'reminder-enabled': true,
+            'reminder-minutes': 15,
+            'notify-at-time': true,
+            'sound-enabled': false,
+            'silent-mode-enabled': false,
+        });
+        const focusSettings = createMockGSettings({
+            'display-mode': 'companion',
+            'top-margin': 6,
+            'default-tag': 'Deep Work',
+            'focus-duration-min': 25,
+            'short-break-min': 5,
+            'long-break-min': 15,
+            'sessions-before-long-break': 4,
+            'daily-goal-sessions': 4,
+            'auto-dnd': true,
+            'break-alert-mode': 'overlay',
+            'pause-on-lockscreen': false,
+            'auto-resume-after-unlock': false,
+            'synergy-inset-focus-profile': 'zen',
+            'synergy-salah-buffer-minutes': 3,
+            'toggle-focus-shortcut': ['<Super><Alt>f'],
+        });
+        const fileSettings = createMockGSettings({
+            'toggle-file-shortcut': ['<Super><Shift>f'],
+            'trigger-modifier': 'super',
+            'enable-drag-drop-capsule': true,
+            'output-suffix': '-nomon',
+            'prefer-direct-conversion-name': true,
+            'image-resize-preset': 'web',
+            'pdf-compress-preset': 'ebook',
+            'video-compress-preset': '1080p',
+            'command-timeout-seconds': 120,
+            'max-file-size-mb': 512,
+            'notify-tool-updates': true,
+            'nautilus-integration-enabled': false,
+            'custom-workflows-json': '[]',
+        });
+        const islandSettings = createMockGSettings({
+            'top-hugging-mode': false,
+            'micro-pill-mode': false,
+            'animation-speed': 1.0,
+            'pill-items': ['workspace', 'media', 'clock', 'notifications', 'battery'],
+            'expanded-sections': ['workspaces', 'volume'],
+            'show-workspace-indicator': true,
+            'workspace-indicator-style': 'numbers',
+            'show-system-stats': false,
+            'stats-show-temperature': false,
+            'stats-update-interval': 2,
+            'toggle-island-shortcut': ['<Super><Alt>i'],
+        });
+
+        const settingsByUuid = {
+            'salah@nomon.local': salahSettings,
+            'focus@nomon.local': focusSettings,
+            'file@nomon.local': fileSettings,
+            'island@nomon.local': islandSettings,
+        };
+
+        const win = new NomonManagerWindow({
+            application: app,
+            tracker,
+            previewRegistry: createNomonPreviewRegistry(),
+            callbacks: {
+                onGetExtensionSettings: ext => settingsByUuid[ext?.uuid] ?? null,
+            },
+        });
+
+        const exts = [
+            makeExt('salah@nomon.local', 'Nomon Salah'),
+            makeExt('focus@nomon.local', 'Nomon Focus'),
+            makeExt('file@nomon.local', 'Nomon File'),
+            makeExt('island@nomon.local', 'Nomon Island'),
+        ];
+        win.renderState(exts, 'salah@nomon.local', {shellConnected: true, userExtensionsDisabled: false});
+
+        // 1. Salah: searching "Offsets" matches group title on calculation tab and auto-switches
+        const salahStack = findWidgets(win._settingsSearchWidget, w => w instanceof Adw.ViewStack)[0];
+        const salahPages = getStackPages(salahStack);
+        const calcTab = salahPages.find(p => p.name === 'calculation');
+        const notifTab = salahPages.find(p => p.name === 'notifications');
+        const locationTab = salahPages.find(p => p.name === 'location');
+        assertEqual(salahStack.get_visible_child_name(), 'location');
+
+        win._applySettingsSearch('Offsets');
+        assertEqual(salahStack.get_visible_child_name(), 'calculation', 'Searching Offsets should auto-switch to calculation tab');
+        assert(calcTab.page.badge_number >= 6, 'Calculation tab badge should include all 6 offset rows');
+        const fajrOffsetRow = findRowsByTitle(calcTab.child, 'Fajr Offset')[0];
+        assertEqual(fajrOffsetRow.visible, true, 'Fajr Offset row should be visible when Offsets group matches');
+
+        // Salah: searching "Silent Prayer" switches to notifications tab
+        win._applySettingsSearch('Silent Prayer');
+        assertEqual(salahStack.get_visible_child_name(), 'notifications', 'Searching Silent Prayer should auto-switch to notifications tab');
+        assert(notifTab.page.badge_number >= 3, 'Notifications tab badge should include Silent Prayer Mode rows');
+
+        // Salah: clearing search restores location tab and clears badges
+        win._applySettingsSearch('');
+        assertEqual(salahStack.get_visible_child_name(), 'location', 'Clearing search should restore location tab');
+        assertEqual(calcTab.page.badge_number, 0);
+        assertEqual(notifTab.page.badge_number, 0);
+
+        // Salah: group match must still respect base visibility of hidden custom coordinate rows
+        const latRow = findRowsByTitle(locationTab.child, 'Latitude (-90 to +90, positive North)')[0];
+        assertEqual(latRow.visible, false, 'Custom latitude row starts hidden for built-in city preset');
+        win._applySettingsSearch('Location');
+        assertEqual(latRow.visible, false, 'Group match must not reveal conditionally hidden custom latitude row');
+        win._applySettingsSearch('');
+        assertEqual(latRow.visible, false);
+
+        // 2. Focus: searching "Lockscreen" switches to automation tab; "Integrations" switches to integrations tab
+        win.openExtensionSettings('focus@nomon.local');
+        const focusStack = findWidgets(win._settingsSearchWidget, w => w instanceof Adw.ViewStack)[0];
+        const focusPages = getStackPages(focusStack);
+        const autoTab = focusPages.find(p => p.name === 'automation');
+        const integTab = focusPages.find(p => p.name === 'integrations');
+        assertEqual(focusStack.get_visible_child_name(), 'timer');
+
+        win._applySettingsSearch('Lockscreen');
+        assertEqual(focusStack.get_visible_child_name(), 'automation', 'Searching Lockscreen should auto-switch to automation tab');
+        assert(autoTab.page.badge_number >= 2, 'Automation tab badge should count Lockscreen Rules rows');
+
+        win._applySettingsSearch('Integrations');
+        assertEqual(focusStack.get_visible_child_name(), 'integrations', 'Searching Integrations should auto-switch to integrations tab');
+        assert(integTab.page.badge_number >= 2, 'Integrations tab badge should count Companion Integrations rows');
+
+        win._applySettingsSearch('');
+        assertEqual(focusStack.get_visible_child_name(), 'timer', 'Clearing search should restore timer tab');
+
+        // 3. File: searching "Recipes" matches Custom Recipes group and switches to recipes tab
+        win.openExtensionSettings('file@nomon.local');
+        const fileStack = findWidgets(win._settingsSearchWidget, w => w instanceof Adw.ViewStack)[0];
+        const filePages = getStackPages(fileStack);
+        const recipesTab = filePages.find(p => p.name === 'recipes');
+        assertEqual(fileStack.get_visible_child_name(), 'general');
+
+        win._applySettingsSearch('Recipes');
+        assertEqual(fileStack.get_visible_child_name(), 'recipes', 'Searching Recipes should auto-switch to recipes tab');
+        assert(recipesTab.page.badge_number >= 4, 'Recipes tab badge should count built-in recipes and add row');
+
+        win._applySettingsSearch('');
+        assertEqual(fileStack.get_visible_child_name(), 'general', 'Clearing search should restore general tab');
+
+        // 4. Island: searching "Expanded Sections" matches group on modules tab and preserves expander collapse on clear
+        win.openExtensionSettings('island@nomon.local');
+        const islandStack = findWidgets(win._settingsSearchWidget, w => w instanceof Adw.ViewStack)[0];
+        const islandPages = getStackPages(islandStack);
+        const modulesTab = islandPages.find(p => p.name === 'modules');
+        const expandedExpander = findRowsByTitle(modulesTab.child, 'Expanded Island Sections')[0];
+        assertEqual(islandStack.get_visible_child_name(), 'appearance');
+        assertEqual(expandedExpander.expanded, false);
+
+        win._applySettingsSearch('album art');
+        assertEqual(islandStack.get_visible_child_name(), 'modules', 'Searching group description term should switch to modules tab');
+        assert(modulesTab.page.badge_number >= 1);
+        assertEqual(expandedExpander.visible, true);
+
+        win._applySettingsSearch('');
+        assertEqual(islandStack.get_visible_child_name(), 'appearance', 'Clearing search should restore appearance tab');
+        assertEqual(expandedExpander.expanded, false, 'Clearing search should preserve expander collapsed state');
+
+        tracker.dispose();
+        assertEqual(salahSettings._listenerCount(), 0);
+        assertEqual(focusSettings._listenerCount(), 0);
+        assertEqual(fileSettings._listenerCount(), 0);
+        assertEqual(islandSettings._listenerCount(), 0);
+    });
 });
 
 describe('Nomon Touchpad Physical-Mode Fallback Feedback', () => {
