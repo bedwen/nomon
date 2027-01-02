@@ -35,6 +35,7 @@ import {
 } from '../shared/designTokens.js';
 import {execCommand, readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
+import {ThemeConfigService} from '../shared/themeConfigService.js';
 import {
     EXTENSION_PRESETS,
     EXT_STATE,
@@ -2626,6 +2627,88 @@ describe('Nomon Manager - Light Theme, High Contrast & Portability', () => {
             winSrc.includes('new Adw.Spinner(') && winSrc.includes('loadingBox.append(loadingSpinner)'),
             'managerWindow.js must display a centered Adw.Spinner inside the initial loading container'
         );
+        assert(
+            managerSrc.includes("this._tracker.connect(styleManager, 'notify::dark'") &&
+                managerSrc.includes("this._tracker.connect(styleManager, 'notify::high-contrast'") &&
+                managerSrc.includes('this._themeConfigService?.notifyIfChanged?.()'),
+            'tools/manager.js must connect styleManager notify::dark and notify::high-contrast to ThemeConfigService.notifyIfChanged()'
+        );
+    });
+
+    test('NomonManagerApp._readAdwGnomeThemeExtras forwards dark, highContrast, and accentRgbaHex safely to ThemeConfigService', () => {
+        const readExtras = NomonManagerApp.prototype._readAdwGnomeThemeExtras;
+
+        assertEqual(readExtras(null), null);
+        assertEqual(readExtras(undefined), null);
+        assertDeepEqual(readExtras({}), {});
+
+        const propResult = readExtras({
+            dark: false,
+            high_contrast: true,
+            get_accent_color_rgba: () => ({red: 0.2, green: 0.4, blue: 0.8}),
+        });
+        assertDeepEqual(propResult, {
+            dark: false,
+            highContrast: true,
+            accentRgbaHex: '#3366cc',
+        });
+
+        const getterResult = readExtras({
+            get_dark: () => false,
+            get_high_contrast: () => true,
+        });
+        assertDeepEqual(getterResult, {
+            dark: false,
+            highContrast: true,
+        });
+
+        const throwingManager = {
+            get dark() {
+                throw new Error('unavailable');
+            },
+            get high_contrast() {
+                throw new Error('unavailable');
+            },
+            get_accent_color_rgba() {
+                throw new Error('unavailable');
+            },
+        };
+        assertDeepEqual(readExtras(throwingManager), {});
+
+        const tracker = new ResourceTracker();
+        try {
+            const fakeIface = {
+                settings_schema: {has_key: () => true},
+                get_string: key => (key === 'color-scheme' ? 'default' : 'blue'),
+            };
+            const fakeA11y = {
+                settings_schema: {has_key: () => true},
+                get_boolean: () => false,
+            };
+            const fakeStyleManager = {dark: false, high_contrast: false};
+            const changeEvents = [];
+            const svc = new ThemeConfigService(tracker, {
+                interfaceSettings: fakeIface,
+                a11ySettings: fakeA11y,
+                getExtraGnomeTheme: () => readExtras(fakeStyleManager),
+                onChange: (_resolved, _config, gnomeTheme) => changeEvents.push(gnomeTheme),
+                autoLoad: false,
+                watchFile: false,
+            });
+
+            const lightState = svc.getGnomeThemeState();
+            assertEqual(lightState.dark, false, 'Default color-scheme with styleManager.dark=false must resolve as Light');
+            assertEqual(lightState.highContrast, false);
+
+            fakeStyleManager.high_contrast = true;
+            svc.notifyIfChanged();
+            const hcState = svc.getGnomeThemeState();
+            assertEqual(hcState.dark, false);
+            assertEqual(hcState.highContrast, true, 'styleManager.high_contrast=true must resolve as High Contrast');
+            assert(changeEvents.length >= 1 && changeEvents[changeEvents.length - 1].highContrast === true);
+        } finally {
+            tracker.dispose();
+        }
     });
 
     test('NomonManagerWindow suppresses empty-state flash before initial renderState() and switches cleanly on first render', () => {

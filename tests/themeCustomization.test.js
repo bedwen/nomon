@@ -1735,4 +1735,74 @@ describe('Theme integration across Manager, Focus, and Shell extensions', () => 
             assert(shelfLightCss.includes(cls), `Shelf light override CSS must cover ${cls}`);
         }
     });
+
+    test('Island stylesheet defines Light+HC dark borders for shelf elements and aligns drop drawer selectors with ISLAND_THEME_CLASSES', async () => {
+        const stylesheet = await readTextFile('extensions/island/stylesheet.css');
+        const stripped = stylesheet.replace(/\/\*[\s\S]*?\*\//g, '');
+
+        assert(
+            !/\.nomon-island-light\b/.test(stripped),
+            'extensions/island/stylesheet.css must not use legacy .nomon-island-light class'
+        );
+        assert(
+            !/\.nomon-island-high-contrast\b/.test(stripped),
+            'extensions/island/stylesheet.css must not use legacy .nomon-island-high-contrast class'
+        );
+
+        assert(
+            stripped.includes('.nomon-island-shelf-drop-drawer.nomon-island-theme-light'),
+            'Island stylesheet must use canonical .nomon-island-theme-light on .nomon-island-shelf-drop-drawer'
+        );
+        assert(
+            stripped.includes('.nomon-island-shelf-drop-drawer.nomon-island-theme-high-contrast'),
+            'Island stylesheet must use canonical .nomon-island-theme-high-contrast on .nomon-island-shelf-drop-drawer'
+        );
+
+        const lightHcShelfRule = /\.nomon-island-theme-light\.nomon-island-theme-high-contrast\s+\.nomon-island-shelf-section[\s\S]*?\{([^}]*)\}/.exec(stripped);
+        assert(
+            Boolean(lightHcShelfRule),
+            'Island stylesheet must define a combined .nomon-island-theme-light.nomon-island-theme-high-contrast rule for .nomon-island-shelf-section'
+        );
+        assert(
+            lightHcShelfRule[0].includes('.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-shelf-slot'),
+            'Island Light+HC shelf rule must also target .nomon-island-shelf-slot'
+        );
+        assert(
+            lightHcShelfRule[0].includes('.nomon-island-shelf-drop-drawer.nomon-island-theme-light.nomon-island-theme-high-contrast'),
+            'Island Light+HC shelf rule must also target .nomon-island-shelf-drop-drawer'
+        );
+        assert(
+            /border\s*:\s*1px\s+solid\s+#000000\s*;/.test(lightHcShelfRule[1]),
+            'Island Light+HC shelf rule must apply border: 1px solid #000000'
+        );
+    });
+
+    test('ThemeConfigService respects extra.dark and extra.highContrast from Adw.StyleManager and preserves GSettings fallback', () => {
+        const tracker = new ResourceTracker();
+        try {
+            const iface = makeFakeGSettings({'color-scheme': 'default', 'accent-color': 'blue'});
+            const a11y = makeFakeGSettings({'high-contrast': false});
+            let extra = {dark: false, highContrast: true};
+
+            const svc = new ThemeConfigService(tracker, {
+                interfaceSettings: iface,
+                a11ySettings: a11y,
+                getExtraGnomeTheme: () => extra,
+                autoLoad: false,
+                watchFile: false,
+            });
+
+            const adwState = svc.getGnomeThemeState();
+            assertEqual(adwState.colorScheme, 'default');
+            assertEqual(adwState.dark, false, 'extra.dark=false must override default color-scheme');
+            assertEqual(adwState.highContrast, true, 'extra.highContrast=true must override GSettings high-contrast');
+
+            extra = {};
+            const fallbackState = svc.getGnomeThemeState();
+            assertEqual(fallbackState.dark, true, 'Missing extra.dark must preserve GSettings fallback');
+            assertEqual(fallbackState.highContrast, false, 'Missing extra.highContrast must preserve GSettings fallback');
+        } finally {
+            tracker.dispose();
+        }
+    });
 });
