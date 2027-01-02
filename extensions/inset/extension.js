@@ -63,7 +63,12 @@ export default class NomonInsetExtension extends Extension {
         };
         this._tracker = new ResourceTracker();
         this._settings = this.getSettings();
-        new ShellThemeService(this._tracker, 'inset');
+        let focusBorderService = null;
+        const shellThemeService = new ShellThemeService(this._tracker, 'inset', {
+            onThemeChanged: resolvedTheme => {
+                focusBorderService?.setThemeState(resolvedTheme);
+            },
+        });
 
         let windowInsetService = null;
         let autoTileService = null;
@@ -92,7 +97,6 @@ export default class NomonInsetExtension extends Extension {
         const focusBorderOverlay = new FocusBorderOverlay(this._tracker);
 
         let activeFocusWindowActor = null;
-        let focusBorderService = null;
 
         const onFocusBorderChange = state => {
             if (state) {
@@ -106,6 +110,7 @@ export default class NomonInsetExtension extends Extension {
 
         focusBorderService = new FocusBorderService(this._tracker, this._settings, {
             onFocusBorderChange,
+            themeState: shellThemeService.currentTheme,
             isWindowTiled: metaWindow => Boolean(
                 autoTileService?.isWindowTiled?.(metaWindow) ||
                 windowInsetService?.isWindowManaged?.(metaWindow)

@@ -47,6 +47,8 @@ export class FocusBorderService {
         layoutManager = Main?.layoutManager ?? null,
         overview = Main?.overview ?? null,
         normalWindowType = Meta?.WindowType?.NORMAL ?? 0,
+        themeContext = undefined,
+        themeState = null,
         getStageScaleFactor = null,
         isWindowTiled = null,
         onFocusBorderChange = null,
@@ -58,6 +60,13 @@ export class FocusBorderService {
         this._layoutManager = layoutManager;
         this._overview = overview;
         this._normalWindowType = normalWindowType;
+        this._themeContext = themeContext !== undefined
+            ? themeContext
+            : this._resolveDefaultThemeContext();
+        this._themeState = {
+            dark: themeState?.dark !== false,
+            highContrast: Boolean(themeState?.highContrast),
+        };
         this._getStageScaleFactor = typeof getStageScaleFactor === 'function'
             ? getStageScaleFactor
             : null;
@@ -133,10 +142,21 @@ export class FocusBorderService {
             });
         }
 
+        if (
+            this._themeContext &&
+            !isObjectDisposed(this._themeContext) &&
+            typeof this._themeContext.connect === 'function'
+        ) {
+            this._tracker.connect(this._themeContext, 'notify::scale-factor', () => {
+                this.sync();
+            });
+        }
+
         this._tracker.addCleanup(() => {
             this._cancelScheduledSync();
             this._detachWindowScope();
             this._focusedWindow = null;
+            this._themeContext = null;
             this._emit(null);
         });
 
@@ -218,11 +238,49 @@ export class FocusBorderService {
         return fallback;
     }
 
-    _readStageScaleFactor() {
-        if (this._getStageScaleFactor)
-            return this._getStageScaleFactor();
+    _resolveDefaultThemeContext() {
         try {
-            return St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            const stage = globalThis.global?.stage ?? null;
+            if (!stage || !St?.ThemeContext?.get_for_stage)
+                return null;
+            return St.ThemeContext.get_for_stage(stage) ?? null;
+        } catch {
+            return null;
+        }
+    }
+
+    setThemeState(themeState) {
+        if (this._tracker.disposed)
+            return;
+        const nextDark = themeState?.dark !== false;
+        const nextHighContrast = Boolean(themeState?.highContrast);
+        if (
+            this._themeState.dark === nextDark &&
+            this._themeState.highContrast === nextHighContrast
+        )
+            return;
+        this._themeState = {
+            dark: nextDark,
+            highContrast: nextHighContrast,
+        };
+        this.sync();
+    }
+
+    _readStageScaleFactor() {
+        if (this._getStageScaleFactor) {
+            try {
+                const scale = this._getStageScaleFactor();
+                return Number.isFinite(scale) && scale > 0 ? scale : 1;
+            } catch {
+                return 1;
+            }
+        }
+        try {
+            const ctx = (this._themeContext && !isObjectDisposed(this._themeContext))
+                ? this._themeContext
+                : this._resolveDefaultThemeContext();
+            const scale = ctx?.scale_factor;
+            return Number.isFinite(scale) && scale > 0 ? scale : 1;
         } catch {
             return 1;
         }
@@ -276,7 +334,7 @@ export class FocusBorderService {
         }
     }
 
-    _getWindowScaleFactor(metaWindow) {
+    _getWindowScaleFactor(metaWindow, stageScaleFactor = this._readStageScaleFactor()) {
         let monitorIndex = -1;
         try {
             monitorIndex = typeof metaWindow.get_monitor === 'function'
@@ -287,7 +345,7 @@ export class FocusBorderService {
         }
 
         return getMonitorScale(this._layoutManager, this._display, monitorIndex, {
-            stageScaleFactor: this._readStageScaleFactor(),
+            stageScaleFactor,
         });
     }
 
@@ -416,7 +474,8 @@ export class FocusBorderService {
             onActiveWorkspace: this._isOnActiveWorkspace(metaWindow),
         };
         const frameRect = this._readFrameRect(metaWindow);
-        const scaleFactor = this._getWindowScaleFactor(metaWindow);
+        const stageScaleFactor = this._readStageScaleFactor();
+        const scaleFactor = this._getWindowScaleFactor(metaWindow, stageScaleFactor);
 
         const state = computeFocusBorderState(windowInfo, frameRect, {
             enabled,
@@ -427,6 +486,7 @@ export class FocusBorderService {
             borderWidth,
             borderColor,
             scaleFactor,
+            stageScaleFactor,
         });
 
         if (!state) {
@@ -448,6 +508,8 @@ export class FocusBorderService {
             isTiled,
             isMaximized,
             cornerRadius,
+            dark: this._themeState.dark,
+            highContrast: this._themeState.highContrast,
         });
     }
 
