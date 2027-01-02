@@ -7,6 +7,7 @@
  */
 
 import Adw from 'gi://Adw?version=1';
+import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {
@@ -21,11 +22,49 @@ import {
 } from './settingsHelpers.js';
 
 const TRIGGER_MODIFIER_OPTIONS = [
-    {id: 'super', label: 'Super'},
     {id: 'ctrl-shift', label: 'Ctrl + Shift'},
+    {id: 'super', label: 'Super'},
     {id: 'alt-shift', label: 'Alt + Shift'},
     {id: 'ctrl-alt', label: 'Ctrl + Alt'},
 ];
+
+const WM_PREFERENCES_SCHEMA = 'org.gnome.desktop.wm.preferences';
+
+/**
+ * Checks whether Mutter is configured to resize windows with Super + Right-Click.
+ * Returns `true` when `mouse-button-modifier` is `<Super>` and
+ * `resize-with-right-button` is enabled, or when the Mutter schema cannot be read.
+ *
+ * @param {object} [options]
+ * @param {Gio.SettingsSchemaSource|null} [options.schemaSource=null]
+ * @param {object|null} [options.wmSettings=null]
+ * @returns {boolean}
+ */
+export function hasMutterSuperRightClickConflict({schemaSource = null, wmSettings = null} = {}) {
+    try {
+        let resolvedSettings = wmSettings;
+        if (!resolvedSettings) {
+            const source = schemaSource ?? Gio.SettingsSchemaSource.get_default();
+            const schema = source?.lookup(WM_PREFERENCES_SCHEMA, true);
+            if (!schema)
+                return true;
+            if (typeof schema.has_key === 'function' && (
+                !schema.has_key('mouse-button-modifier') ||
+                !schema.has_key('resize-with-right-button')
+            ))
+                return true;
+            resolvedSettings = new Gio.Settings({settings_schema: schema});
+        }
+
+        const mouseButtonModifier = String(resolvedSettings.get_string('mouse-button-modifier') ?? '')
+            .trim()
+            .toLowerCase();
+        const resizeWithRightButton = Boolean(resolvedSettings.get_boolean('resize-with-right-button'));
+        return mouseButtonModifier === '<super>' && resizeWithRightButton;
+    } catch {
+        return true;
+    }
+}
 
 const IMAGE_PRESET_OPTIONS = [
     {id: 'web', label: 'Web Optimized'},
@@ -459,7 +498,15 @@ const PAGE_TITLE = 'Nomon File Settings';
  * @param {object} [options.callbacks]
  * @returns {{widget: Gtk.Widget, title: string}}
  */
-export function buildFileSettingsPage({extension, settings, tracker, callbacks = {}, translator = null, t: tFn = null} = {}) {
+export function buildFileSettingsPage({
+    extension,
+    settings,
+    tracker,
+    callbacks = {},
+    translator = null,
+    t: tFn = null,
+    detectMutterConflict = hasMutterSuperRightClickConflict,
+} = {}) {
     const t = typeof translator?.t === 'function' ? translator.t : (typeof tFn === 'function' ? tFn : (s => s));
     if (!settings) {
         return {
@@ -501,8 +548,25 @@ export function buildFileSettingsPage({extension, settings, tracker, callbacks =
         subtitle: 'Modifier held with right-click to open the radial menu at the cursor.',
         use_markup: false,
     });
-    bindComboRow(tracker, triggerModifierRow, settings, 'trigger-modifier', TRIGGER_MODIFIER_OPTIONS);
+    const triggerConflictRow = new Adw.ActionRow({
+        title: t('Conflicts with Mutter Window Resize'),
+        subtitle: t('Super + Right-Click is used by Mutter to resize windows. Choose Ctrl + Shift or another modifier to keep window resizing working.'),
+        use_markup: false,
+        visible: false,
+    });
+    triggerConflictRow.add_prefix(new Gtk.Image({
+        icon_name: 'dialog-warning-symbolic',
+        valign: Gtk.Align.CENTER,
+        css_classes: ['warning'],
+    }));
+    const syncTriggerConflictWarning = modifierId => {
+        triggerConflictRow.visible = modifierId === 'super' && Boolean(detectMutterConflict());
+    };
+    bindComboRow(tracker, triggerModifierRow, settings, 'trigger-modifier', TRIGGER_MODIFIER_OPTIONS, {
+        onChanged: syncTriggerConflictWarning,
+    });
     triggerGroup.add(triggerModifierRow);
+    triggerGroup.add(triggerConflictRow);
 
     const dragDropCapsuleRow = new Adw.SwitchRow({
         title: 'Show Drag-and-Drop Capsule',

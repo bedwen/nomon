@@ -5,8 +5,11 @@
  * architectural boundary enforcement under extensions/file/.
  */
 
+import Adw from 'gi://Adw?version=1';
+import Gdk from 'gi://Gdk?version=4.0';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk?version=4.0';
 
 import {
     assert,
@@ -108,6 +111,7 @@ import {
     getToolStatuses,
 } from '../extensions/file/logic/toolCapabilities.js';
 import {
+    DEFAULT_MODIFIER_PRESET,
     DEFAULT_TOGGLE_SHORTCUT,
     RIGHT_MOUSE_BUTTON,
     isTriggerButtonPress,
@@ -115,6 +119,10 @@ import {
     normalizeModifierPreset,
     validateToggleShortcut,
 } from '../extensions/file/logic/triggerPolicy.js';
+import {
+    buildFileSettingsPage,
+    hasMutterSuperRightClickConflict,
+} from '../tools/manager/ui/settings/fileSettingsPage.js';
 import {
     extractFileMetadata,
     extractUrisFromDropSource,
@@ -781,13 +789,233 @@ describe('Nomon File - triggerPolicy & layering', () => {
 
     test('matchesTriggerModifier matches exact configured preset ignoring unrelated bits', () => {
         const numLockBit = 1 << 4;
-        assertEqual(normalizeModifierPreset('invalid'), 'super');
+        assertEqual(DEFAULT_MODIFIER_PRESET, 'ctrl-shift');
+        assertEqual(normalizeModifierPreset('invalid'), 'ctrl-shift');
+        assertEqual(normalizeModifierPreset(''), 'ctrl-shift');
+        assertEqual(normalizeModifierPreset(null), 'ctrl-shift');
+        assertEqual(normalizeModifierPreset(undefined), 'ctrl-shift');
         assertEqual(isTriggerButtonPress(RIGHT_MOUSE_BUTTON, MASKS.superMask | numLockBit, 'super', MASKS), true);
         assertEqual(isTriggerButtonPress(1, MASKS.superMask, 'super', MASKS), false);
         assertEqual(matchesTriggerModifier(MASKS.superMask | MASKS.shiftMask, 'super', MASKS), false);
         assertEqual(matchesTriggerModifier(MASKS.ctrlMask | MASKS.shiftMask, 'ctrl-shift', MASKS), true);
         assertEqual(matchesTriggerModifier(MASKS.altMask | MASKS.shiftMask, 'alt-shift', MASKS), true);
         assertEqual(matchesTriggerModifier(MASKS.ctrlMask | MASKS.altMask, 'ctrl-alt', MASKS), true);
+    });
+
+    test('GSettings schema defaults trigger-modifier to ctrl-shift while keeping super selectable', async () => {
+        const schemaXml = await readTextFile('extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml');
+        const keyMatch = schemaXml.match(/<key\s+name="trigger-modifier"[\s\S]*?<\/key>/);
+        assert(keyMatch !== null, 'Expected trigger-modifier key in nomon-file GSettings schema');
+        const keyXml = keyMatch[0];
+        assert(
+            /<default>\s*'ctrl-shift'\s*<\/default>/.test(keyXml),
+            'trigger-modifier GSettings default must be ctrl-shift to avoid Mutter Super+Right-Click conflict'
+        );
+        assert(
+            /<choice\s+value="super"\s*\/>/.test(keyXml),
+            'trigger-modifier GSettings choices must retain super option'
+        );
+        assert(
+            /<choice\s+value="ctrl-shift"\s*\/>/.test(keyXml),
+            'trigger-modifier GSettings choices must include ctrl-shift option'
+        );
+    });
+
+    test('hasMutterSuperRightClickConflict handles missing schema, conflicting, and non-conflicting Mutter settings', () => {
+        assertEqual(
+            hasMutterSuperRightClickConflict({schemaSource: {lookup: () => null}}),
+            true,
+            'Missing Mutter schema should safely default to showing conflict warning'
+        );
+        assertEqual(
+            hasMutterSuperRightClickConflict({
+                wmSettings: {
+                    get_string: () => '<Super>',
+                    get_boolean: () => true,
+                },
+            }),
+            true,
+            'Default Mutter <Super> + resize-with-right-button=true must report conflict'
+        );
+        assertEqual(
+            hasMutterSuperRightClickConflict({
+                wmSettings: {
+                    get_string: () => '<super>',
+                    get_boolean: () => true,
+                },
+            }),
+            true,
+            'Case-insensitive <super> + resize-with-right-button=true must report conflict'
+        );
+        assertEqual(
+            hasMutterSuperRightClickConflict({
+                wmSettings: {
+                    get_string: () => '<Alt>',
+                    get_boolean: () => true,
+                },
+            }),
+            false,
+            'Non-Super mouse-button-modifier must not report conflict'
+        );
+        assertEqual(
+            hasMutterSuperRightClickConflict({
+                wmSettings: {
+                    get_string: () => '<Super>',
+                    get_boolean: () => false,
+                },
+            }),
+            false,
+            'Disabled resize-with-right-button must not report conflict'
+        );
+        assertEqual(
+            hasMutterSuperRightClickConflict({
+                wmSettings: {
+                    get_string: () => {
+                        throw new Error('unreadable');
+                    },
+                    get_boolean: () => false,
+                },
+            }),
+            true,
+            'Errors reading Mutter settings should safely default to showing conflict warning'
+        );
+    });
+
+    test('fileSettingsPage shows Mutter conflict warning only for super when conflicting and enforces layering/markup rules', async () => {
+        const pageSrc = await readTextFile('tools/manager/ui/settings/fileSettingsPage.js');
+        assert(
+            !/import\s+[\s\S]*?from\s+['"][^'"]*\/services\//.test(pageSrc),
+            'fileSettingsPage.js must not import from services/'
+        );
+        assert(
+            /const\s+TRIGGER_MODIFIER_OPTIONS\s*=\s*\[\s*\{\s*id:\s*'ctrl-shift'/.test(pageSrc),
+            'TRIGGER_MODIFIER_OPTIONS must list ctrl-shift first to match bindComboRow fallback'
+        );
+        assert(
+            /const\s+triggerConflictRow\s*=\s*new\s+Adw\.ActionRow\(\{[\s\S]*?use_markup:\s*false/.test(pageSrc),
+            'fileSettingsPage.js triggerConflictRow must set use_markup: false'
+        );
+
+        if (!Gtk.init_check() || !Gdk.Display.get_default())
+            return;
+        if (typeof Adw.init === 'function')
+            Adw.init();
+
+        const createMockSettings = initial => {
+            const store = new Map(Object.entries(initial));
+            const listeners = new Map();
+            let nextId = 1;
+            const emit = key => {
+                for (const entry of listeners.values()) {
+                    if (entry.signal === `changed::${key}`)
+                        entry.cb();
+                }
+            };
+            return {
+                settings_schema: {has_key: () => true},
+                get_boolean: key => Boolean(store.get(key) ?? false),
+                set_boolean: (key, val) => {
+                    store.set(key, Boolean(val));
+                    emit(key);
+                },
+                get_int: key => Number(store.get(key) ?? 0),
+                set_int: (key, val) => {
+                    store.set(key, Math.round(Number(val)));
+                    emit(key);
+                },
+                get_string: key => String(store.get(key) ?? ''),
+                set_string: (key, val) => {
+                    store.set(key, String(val));
+                    emit(key);
+                },
+                get_strv: key => (Array.isArray(store.get(key)) ? [...store.get(key)] : []),
+                set_strv: (key, val) => {
+                    store.set(key, Array.isArray(val) ? [...val] : []);
+                    emit(key);
+                },
+                connect: (signal, cb) => {
+                    const id = nextId++;
+                    listeners.set(id, {signal, cb});
+                    return id;
+                },
+                disconnect: id => listeners.delete(id),
+                _listenerCount: () => listeners.size,
+            };
+        };
+
+        const findWidgets = (root, predicate, out = []) => {
+            if (!root)
+                return out;
+            if (predicate(root))
+                out.push(root);
+            let child = root.get_first_child?.();
+            while (child) {
+                findWidgets(child, predicate, out);
+                child = child.get_next_sibling?.();
+            }
+            return out;
+        };
+
+        const baseInitial = {
+            'toggle-file-shortcut': ['<Super><Shift>f'],
+            'trigger-modifier': 'ctrl-shift',
+            'enable-drag-drop-capsule': true,
+            'output-suffix': '_edited',
+            'prefer-direct-conversion-name': true,
+            'image-resize-preset': 'web',
+            'pdf-compress-preset': 'ebook',
+            'video-compress-preset': '720p',
+            'command-timeout-seconds': 120,
+            'max-file-size-mb': 512,
+            'notify-tool-updates': true,
+            'nautilus-integration-enabled': false,
+            'custom-workflows-json': '[]',
+        };
+
+        // 1. Conflicting Mutter config (or missing schema fallback): hidden for ctrl-shift, visible for super
+        const tracker1 = new ResourceTracker();
+        const settings1 = createMockSettings(baseInitial);
+        const built1 = buildFileSettingsPage({
+            extension: {name: 'Nomon File'},
+            settings: settings1,
+            tracker: tracker1,
+            detectMutterConflict: () => hasMutterSuperRightClickConflict({schemaSource: {lookup: () => null}}),
+        });
+        const conflictRows1 = findWidgets(
+            built1.widget,
+            w => w instanceof Adw.ActionRow && (w.title === 'Conflicts with Mutter Window Resize')
+        );
+        assertEqual(conflictRows1.length, 1, 'Expected exactly one Mutter conflict warning ActionRow');
+        assertEqual(conflictRows1[0].use_markup, false, 'Conflict warning row must disable Pango markup');
+        assertEqual(conflictRows1[0].visible, false, 'Warning row must be hidden when ctrl-shift is selected');
+
+        settings1.set_string('trigger-modifier', 'super');
+        assertEqual(conflictRows1[0].visible, true, 'Warning row must be visible when super is selected with conflict');
+
+        settings1.set_string('trigger-modifier', 'ctrl-shift');
+        assertEqual(conflictRows1[0].visible, false, 'Warning row must hide again when switching back to ctrl-shift');
+
+        tracker1.dispose();
+        assertEqual(settings1._listenerCount(), 0, 'Expected zero leaked settings listeners after dispose');
+
+        // 2. Non-conflicting Mutter config: stays hidden even when super is selected
+        const tracker2 = new ResourceTracker();
+        const settings2 = createMockSettings({...baseInitial, 'trigger-modifier': 'super'});
+        const built2 = buildFileSettingsPage({
+            extension: {name: 'Nomon File'},
+            settings: settings2,
+            tracker: tracker2,
+            detectMutterConflict: () => false,
+        });
+        const conflictRows2 = findWidgets(
+            built2.widget,
+            w => w instanceof Adw.ActionRow && (w.title === 'Conflicts with Mutter Window Resize')
+        );
+        assertEqual(conflictRows2.length, 1, 'Expected conflict warning ActionRow in non-conflicting case');
+        assertEqual(conflictRows2[0].visible, false, 'Warning row must remain hidden when Mutter does not conflict');
+
+        tracker2.dispose();
+        assertEqual(settings2._listenerCount(), 0, 'Expected zero leaked settings listeners after dispose');
     });
 
     test('matchesTriggerModifier accepts SUPER_MASK-only, MOD4_MASK-only, and combined SUPER_MASK|MOD4_MASK while rejecting extra modifiers', async () => {
