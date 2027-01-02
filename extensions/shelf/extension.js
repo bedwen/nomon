@@ -16,6 +16,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {createDbusProxy, dbusCall} from './lib/shared/async.js';
 import {DbusCompanionBridge} from './lib/shared/dbusCompanionBridge.js';
 import {ResourceTracker, isObjectDisposed} from './lib/shared/lifecycle.js';
+import {ShellThemeService} from './lib/shared/shellThemeService.js';
 import {
     DEFAULT_MAX_IMAGE_BYTES,
     MAX_TEXT_BYTES,
@@ -47,6 +48,7 @@ export default class NomonShelfExtension extends Extension {
     enable() {
         this._tracker = new ResourceTracker();
         this._settings = this.getSettings();
+        new ShellThemeService(this._tracker, 'shelf');
         this._storage = new ShelfStorageService();
 
         let dbusService = null;
