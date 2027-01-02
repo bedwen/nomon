@@ -17,6 +17,8 @@ export const MODIFIER_PRESETS = Object.freeze([
 
 export const VALID_MODIFIER_IDS = new Set(MODIFIER_PRESETS.map(p => p.id));
 
+export const DEFAULT_MODIFIER_PRESET = 'ctrl-shift';
+
 export const DEFAULT_TOGGLE_SHORTCUT = '<Super><Shift>f';
 
 const ACCEL_MODIFIER_TOKENS = new Set([
@@ -130,7 +132,7 @@ export function validateToggleShortcut(raw, {parseAccelerator = null} = {}) {
 }
 
 /**
- * Normalizes a modifier preset ID, falling back to `'super'`.
+ * Normalizes a modifier preset ID, falling back to `'ctrl-shift'`.
  *
  * @param {string|null|undefined} preset
  * @returns {string}
@@ -138,7 +140,7 @@ export function validateToggleShortcut(raw, {parseAccelerator = null} = {}) {
 export function normalizeModifierPreset(preset) {
     if (typeof preset === 'string' && VALID_MODIFIER_IDS.has(preset))
         return preset;
-    return 'super';
+    return DEFAULT_MODIFIER_PRESET;
 }
 
 /**

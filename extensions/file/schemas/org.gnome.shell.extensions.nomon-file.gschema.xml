@@ -13,7 +13,7 @@
         <choice value="alt-shift"/>
         <choice value="ctrl-alt"/>
       </choices>
-      <default>'super'</default>
+      <default>'ctrl-shift'</default>
       <summary>Trigger modifier for right-click</summary>
       <description>Modifier combination held with the right mouse button to open the radial file action menu at the cursor.</description>
     </key>
