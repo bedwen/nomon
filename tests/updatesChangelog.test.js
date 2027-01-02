@@ -1955,37 +1955,128 @@ describe('Updates Changelog — Direct Main Commit Sync', () => {
         }
     });
 
-    test('committed docs/updates-archive.json direct-to-main entries remain valid within retention bounds', () => {
+    test('committed docs/updates.json and docs/updates-archive.json maintain valid direct-commit metadata within rolling retention bounds', () => {
         const updatesFile = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, 'docs', 'updates.json']));
         const [, summaryBytes] = updatesFile.load_contents(null);
         const summary = JSON.parse(new TextDecoder('utf-8').decode(summaryBytes));
 
         const archiveFile = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, 'docs', 'updates-archive.json']));
-        const [, archiveBytes] = archiveFile.load_contents(null);
-        const archive = JSON.parse(new TextDecoder('utf-8').decode(archiveBytes));
+        const hasArchive = typeof summary.archiveUrl === 'string' && summary.archiveUrl.trim().length > 0;
+        let archive = [];
+        if (hasArchive) {
+            assert(archiveFile.query_exists(null), 'docs/updates-archive.json must exist when archiveUrl is present');
+            const [, archiveBytes] = archiveFile.load_contents(null);
+            archive = JSON.parse(new TextDecoder('utf-8').decode(archiveBytes));
+        }
+
+        const validation = validateUpdatesData(summary, hasArchive ? {archive} : {});
+        assertDeepEqual(validation.errors, [], 'Committed changelog summary and archive must pass schema and OPSEC validation');
+        assertEqual(validation.valid, true);
 
         const combined = mergeUpdatesPayload(summary, archive);
-        const directEntries = combined.filter(entry => typeof entry.commit === 'string');
-        for (const entry of directEntries) {
-            assert(
-                /^[0-9a-f]{7,40}$/.test(entry.commit),
-                `Expected valid direct-commit SHA in changelog, got ${entry.commit}`
-            );
-        }
+        assert(summary.entries.length <= UPDATES_RECENT_LIMIT, `Summary entries must stay within ${UPDATES_RECENT_LIMIT}`);
+        assert(combined.length <= UPDATES_RETENTION_LIMIT, `Combined entries must stay within ${UPDATES_RETENTION_LIMIT}`);
+        assertEqual(summary.totalCount, combined.length, 'summary.totalCount must equal recent + archive entry count');
 
-        // Unstarred backfilled commits naturally rotate out once the rolling
-        // UPDATES_RETENTION_LIMIT (60) window fills with newer PR entries.
-        const backfilledCommits = new Set(['96d53dc', '2eda90a', '8dcbcda', '7e9f676', '5ba2991', '5df9677', '37478ed']);
-        const retainedBackfilled = combined.filter(entry => backfilledCommits.has(entry.commit));
-        if (combined.length < UPDATES_RETENTION_LIMIT) {
+        // Any direct-to-main entries still inside the rolling window must have normalized 7-char lowercase SHAs
+        for (const entry of combined) {
+            if (entry.commit === undefined)
+                continue;
             assertEqual(
-                retainedBackfilled.length,
-                backfilledCommits.size,
-                'All backfilled 524f9e1..96d53dc commits must remain present while below UPDATES_RETENTION_LIMIT'
+                entry.commit,
+                normalizeCommitSha(entry.commit)?.slice(0, 7),
+                `Direct commit metadata must be a normalized 7-char lowercase SHA, got ${entry.commit}`
             );
+            assertEqual(isValidIsoDate(entry.date), true, `Direct commit ${entry.commit} must have a valid ISO date`);
         }
-        for (const found of retainedBackfilled) {
-            assertEqual(found.date, '2026-12-31', `Expected backfilled commit ${found.commit} to be dated 2026-12-31`);
+    });
+
+    test('CLI --apply-commit backfills multiple direct-to-main commits and rotates older unstarred entries at the retention cap', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-changelog-backfill-XXXXXX');
+        const scriptPath = GLib.build_filenamev([ROOT_DIR, 'scripts', 'update-changelog.mjs']);
+        const updatesPath = GLib.build_filenamev([tmpDir, 'updates.json']);
+        const archivePath = GLib.build_filenamev([tmpDir, 'updates-archive.json']);
+        const filesPath = GLib.build_filenamev([tmpDir, 'files.txt']);
+
+        try {
+            const seeded = [];
+            for (let i = 0; i < UPDATES_RETENTION_LIMIT; i++) {
+                const day = String(30 - Math.floor(i / 2)).padStart(2, '0');
+                const entry = {
+                    date: `2026-12-${day}`,
+                    title: `Area ${i + 1}`,
+                    description: `Seeded changelog entry ${i + 1} with user-facing details.`,
+                };
+                if (i === UPDATES_RETENTION_LIMIT - 3) {
+                    entry.starred = true;
+                    entry.pr = 66;
+                } else if (i >= UPDATES_RETENTION_LIMIT - 2) {
+                    entry.commit = i === UPDATES_RETENTION_LIMIT - 2 ? '5df9677' : '37478ed';
+                } else {
+                    entry.pr = 500 - i;
+                }
+                seeded.push(entry);
+            }
+
+            const initialSplit = splitUpdatesPayload(seeded);
+            writeTmpFile(updatesPath, `${JSON.stringify(initialSplit.summary)}\n`);
+            writeTmpFile(archivePath, `${JSON.stringify(initialSplit.archive)}\n`);
+
+            writeTmpFile(filesPath, 'extensions/island/ui/expandedView.js\n');
+            const firstBackfill = await execCommand([
+                'node',
+                scriptPath,
+                '--apply-commit',
+                `--updates=${updatesPath}`,
+                '--date=2026-12-31',
+                '--commit-sha=96d53dcf91cc13a84853fe1d7d529a1f82ddf102',
+                '--commit-subject=feat(island): unify header quick actions and capsule sliders',
+                '--commit-author=bedwen',
+                `--files-file=${filesPath}`,
+            ]);
+            assertEqual(firstBackfill.ok, true, `First --apply-commit failed: ${firstBackfill.stderr}`);
+
+            writeTmpFile(filesPath, 'docs/index.html\ndocs/js/managerPreview.js\n');
+            const secondBackfill = await execCommand([
+                'node',
+                scriptPath,
+                '--apply-commit',
+                `--updates=${updatesPath}`,
+                '--date=2026-12-31',
+                '--commit-sha=2eda90aa927a1f8f9989cff6fcfa46091a9a33e4',
+                '--commit-subject=docs(site): refresh interactive previews and quick start guide',
+                '--commit-author=bedwen',
+                `--files-file=${filesPath}`,
+            ]);
+            assertEqual(secondBackfill.ok, true, `Second --apply-commit failed: ${secondBackfill.stderr}`);
+
+            const [, summaryBytes] = Gio.File.new_for_path(updatesPath).load_contents(null);
+            const summary = JSON.parse(new TextDecoder('utf-8').decode(summaryBytes));
+            const [, archiveBytes] = Gio.File.new_for_path(archivePath).load_contents(null);
+            const archive = JSON.parse(new TextDecoder('utf-8').decode(archiveBytes));
+
+            assertEqual(summary.entries.length, UPDATES_RECENT_LIMIT);
+            assertEqual(archive.length, UPDATES_RETENTION_LIMIT - UPDATES_RECENT_LIMIT);
+            assertEqual(summary.totalCount, UPDATES_RETENTION_LIMIT);
+            assertEqual(summary.archiveUrl, './updates-archive.json');
+
+            assertEqual(summary.entries[0].commit, '2eda90a');
+            assertEqual(summary.entries[0].title, 'Website');
+            assertEqual(summary.entries[1].commit, '96d53dc');
+            assertEqual(summary.entries[1].title, 'Island');
+
+            const combined = mergeUpdatesPayload(summary, archive);
+            assertEqual(combined.length, UPDATES_RETENTION_LIMIT);
+            assert(combined.some(e => e.starred === true && e.pr === 66), 'Starred entry must survive rolling rotation');
+            assertEqual(combined.some(e => e.commit === '37478ed'), false, 'Oldest unstarred direct commit must rotate out at cap');
+            assertEqual(combined.some(e => e.commit === '5df9677'), false, 'Second oldest unstarred direct commit must rotate out at cap');
+
+            const validateSummary = await execCommand(['node', scriptPath, '--validate', updatesPath]);
+            assertEqual(validateSummary.ok, true, `Rotated updates.json failed --validate: ${validateSummary.stderr}`);
+            const validateArchive = await execCommand(['node', scriptPath, '--validate', archivePath]);
+            assertEqual(validateArchive.ok, true, `Rotated updates-archive.json failed --validate: ${validateArchive.stderr}`);
+        } finally {
+            removeDirRecursive(tmpDir);
         }
     });
 });
