@@ -1695,6 +1695,55 @@ describe('Nomon Focus lockscreen, sound toggle, and break alert logic', () => {
             locked: false,
         }).suppressedReason, 'none');
 
+        // Multi-monitor fullscreen rules: primary suppresses all, secondary downgrades overlay -> banner
+        assertDeepEqual(resolveBreakAlertPresentation({
+            alertState: active,
+            breakAlertMode: 'overlay',
+            primaryFullscreen: true,
+            anyMonitorFullscreen: true,
+            locked: false,
+        }), {visible: false, mode: 'overlay', suppressedReason: 'fullscreen'});
+
+        assertDeepEqual(resolveBreakAlertPresentation({
+            alertState: active,
+            breakAlertMode: 'banner',
+            primaryFullscreen: true,
+            anyMonitorFullscreen: true,
+            locked: false,
+        }), {visible: false, mode: 'banner', suppressedReason: 'fullscreen'});
+
+        assertDeepEqual(resolveBreakAlertPresentation({
+            alertState: active,
+            breakAlertMode: 'overlay',
+            primaryFullscreen: false,
+            anyMonitorFullscreen: true,
+            locked: false,
+        }), {visible: true, mode: 'banner', suppressedReason: null});
+
+        assertDeepEqual(resolveBreakAlertPresentation({
+            alertState: active,
+            breakAlertMode: 'banner',
+            primaryFullscreen: false,
+            anyMonitorFullscreen: true,
+            locked: false,
+        }), {visible: true, mode: 'banner', suppressedReason: null});
+
+        assertDeepEqual(resolveBreakAlertPresentation({
+            alertState: active,
+            breakAlertMode: 'overlay',
+            primaryFullscreen: false,
+            anyMonitorFullscreen: false,
+            locked: false,
+        }), {visible: true, mode: 'overlay', suppressedReason: null});
+
+        assertDeepEqual(resolveBreakAlertPresentation({
+            alertState: active,
+            breakAlertMode: 'banner',
+            primaryFullscreen: false,
+            anyMonitorFullscreen: false,
+            locked: false,
+        }), {visible: true, mode: 'banner', suppressedReason: null});
+
         // Snooze & expiry
         const snoozed = snoozeBreakAlert(active, {nowMs: 1000});
         assertEqual(snoozed.active, false);
@@ -2072,6 +2121,7 @@ export const mockEnv = {
         this.themeContext = new MockSignalSource();
         this.themeContext.scale_factor = 1;
         const lm = new MockSignalSource();
+        lm.uiGroup = {};
         lm.monitors = [{x: 0, y: 0, width: 1920, height: 1080}];
         lm.primaryIndex = 0;
         Object.defineProperty(lm, 'primaryMonitor', {
@@ -2162,8 +2212,9 @@ export const Main = {
         .replace(/import Shell from 'gi:\/\/Shell';/g, "import {Shell} from './mocks.js';")
         .replace(/import \* as Main from 'resource:\/\/\/org\/gnome\/shell\/ui\/main\.js';/g, "import {Main} from './mocks.js';");
 
-    const [serviceSrc, bannerSrc, overlaySrc] = await Promise.all([
+    const [serviceSrc, fullscreenSrc, bannerSrc, overlaySrc] = await Promise.all([
         readTextFile('extensions/focus/services/focusBreakAlertService.js'),
+        readTextFile('extensions/focus/services/focusFullscreenService.js'),
         readTextFile('extensions/focus/ui/focusBreakBannerView.js'),
         readTextFile('extensions/focus/ui/focusBreakOverlayView.js'),
     ]);
@@ -2171,6 +2222,7 @@ export const Main = {
     const files = [
         ['mocks.js', mocksSource],
         ['focusBreakAlertService.js', rewriteImports(serviceSrc)],
+        ['focusFullscreenService.js', rewriteImports(fullscreenSrc)],
         ['focusBreakBannerView.js', rewriteImports(bannerSrc)],
         ['focusBreakOverlayView.js', rewriteImports(overlaySrc)],
     ];
@@ -2178,9 +2230,10 @@ export const Main = {
     for (const [name, content] of files)
         GLib.file_set_contents(GLib.build_filenamev([tmpDir, name]), content);
 
-    const [mocksMod, serviceMod, bannerMod, overlayMod] = await Promise.all([
+    const [mocksMod, serviceMod, fullscreenMod, bannerMod, overlayMod] = await Promise.all([
         import(`file://${tmpDir}/mocks.js`),
         import(`file://${tmpDir}/focusBreakAlertService.js`),
+        import(`file://${tmpDir}/focusFullscreenService.js`),
         import(`file://${tmpDir}/focusBreakBannerView.js`),
         import(`file://${tmpDir}/focusBreakOverlayView.js`),
     ]);
@@ -2202,6 +2255,7 @@ export const Main = {
         mockEnv: mocksMod.mockEnv,
         MockSignalSource: mocksMod.MockSignalSource,
         FocusBreakAlertService: serviceMod.FocusBreakAlertService,
+        FocusFullscreenService: fullscreenMod.FocusFullscreenService,
         FocusBreakBannerView: bannerMod.FocusBreakBannerView,
         FocusBreakOverlayView: overlayMod.FocusBreakOverlayView,
         cleanup,
@@ -2534,6 +2588,299 @@ describe('Focus break alert 1 Hz update efficiency & caching', () => {
 
             tracker.dispose();
         } finally {
+            if (hadGlobal)
+                globalThis.global = prevGlobal;
+            else
+                delete globalThis.global;
+            runtime.cleanup();
+        }
+    });
+});
+
+describe('Focus multi-monitor fullscreen break alert downgrade', () => {
+    test('FocusFullscreenService detects primary and secondary monitor fullscreen and handles edge cases safely', async () => {
+        const runtime = await loadBreakAlertRuntimeModules();
+        const hadGlobal = Object.prototype.hasOwnProperty.call(globalThis, 'global');
+        const prevGlobal = globalThis.global;
+        const tracker = new ResourceTracker();
+
+        try {
+            const {mockEnv, MockSignalSource, FocusFullscreenService} = runtime;
+            mockEnv.reset();
+            mockEnv.layoutManager.monitors = [
+                {x: 0, y: 0, width: 1920, height: 1080},
+                {x: 1920, y: 0, width: 2560, height: 1440},
+                {x: 4480, y: 0, width: 1920, height: 1080},
+            ];
+            mockEnv.layoutManager.primaryIndex = 0;
+
+            const fullscreenByMonitor = new Map([
+                [0, false],
+                [1, false],
+                [2, false],
+            ]);
+            let throwOnMonitorIndex = -1;
+
+            const mockDisplay = new MockSignalSource();
+            mockDisplay.get_monitor_in_fullscreen = idx => {
+                if (idx === throwOnMonitorIndex)
+                    throw new Error(`monitor ${idx} unavailable`);
+                return Boolean(fullscreenByMonitor.get(idx));
+            };
+            const mockWorkspaceManager = new MockSignalSource();
+            globalThis.global = {
+                display: mockDisplay,
+                workspace_manager: mockWorkspaceManager,
+            };
+
+            const events = [];
+            const service = new FocusFullscreenService(tracker, state => {
+                events.push(state);
+            });
+
+            // Initial sync with no fullscreen windows
+            service.sync();
+            assertDeepEqual(events, [{primaryFullscreen: false, anyMonitorFullscreen: false}]);
+
+            // Duplicate sync with unchanged state is deduplicated
+            service.sync();
+            assertEqual(events.length, 1);
+
+            // Secondary monitor (index 1) enters fullscreen
+            fullscreenByMonitor.set(1, true);
+            mockDisplay.emit('in-fullscreen-changed');
+            assertDeepEqual(events.at(-1), {primaryFullscreen: false, anyMonitorFullscreen: true});
+            assertEqual(service.isPrimaryMonitorFullscreen(), false);
+
+            // Monitor 1 throws, monitor 2 is fullscreen -> still safely detects monitor 2
+            throwOnMonitorIndex = 1;
+            fullscreenByMonitor.set(2, true);
+            assertDeepEqual(service.getFullscreenState(), {
+                primaryFullscreen: false,
+                anyMonitorFullscreen: true,
+            });
+            throwOnMonitorIndex = -1;
+
+            // Primary monitor enters fullscreen -> both flags true
+            fullscreenByMonitor.set(0, true);
+            mockDisplay.emit('in-fullscreen-changed');
+            assertDeepEqual(events.at(-1), {primaryFullscreen: true, anyMonitorFullscreen: true});
+            assertEqual(service.isPrimaryMonitorFullscreen(), true);
+
+            // Invalid primaryIndex safely defaults primaryFullscreen to false while still detecting secondary
+            mockEnv.layoutManager.primaryIndex = 99;
+            mockEnv.layoutManager.emit('monitors-changed');
+            assertDeepEqual(events.at(-1), {primaryFullscreen: false, anyMonitorFullscreen: true});
+
+            // All monitors exit fullscreen via active-workspace-changed
+            mockEnv.layoutManager.primaryIndex = 0;
+            fullscreenByMonitor.set(0, false);
+            fullscreenByMonitor.set(1, false);
+            fullscreenByMonitor.set(2, false);
+            mockWorkspaceManager.emit('active-workspace-changed');
+            assertDeepEqual(events.at(-1), {primaryFullscreen: false, anyMonitorFullscreen: false});
+
+            // Disposed service returns safe false defaults
+            tracker.dispose();
+            assertDeepEqual(service.getFullscreenState(), {
+                primaryFullscreen: false,
+                anyMonitorFullscreen: false,
+            });
+        } finally {
+            tracker.dispose();
+            if (hadGlobal)
+                globalThis.global = prevGlobal;
+            else
+                delete globalThis.global;
+            runtime.cleanup();
+        }
+    });
+
+    test('downgrades overlay break alert to primary-monitor banner on secondary fullscreen without modal grab and releases active overlay grab live', async () => {
+        const runtime = await loadBreakAlertRuntimeModules();
+        const hadGlobal = Object.prototype.hasOwnProperty.call(globalThis, 'global');
+        const prevGlobal = globalThis.global;
+        const tracker = new ResourceTracker();
+
+        try {
+            const {
+                mockEnv,
+                MockSignalSource,
+                FocusBreakAlertService,
+                FocusFullscreenService,
+                FocusBreakBannerView,
+                FocusBreakOverlayView,
+            } = runtime;
+            mockEnv.reset();
+            mockEnv.layoutManager.monitors = [
+                {x: 0, y: 0, width: 1920, height: 1080},
+                {x: 1920, y: 0, width: 2560, height: 1440},
+            ];
+            mockEnv.layoutManager.primaryIndex = 0;
+
+            const fullscreenByMonitor = new Map([
+                [0, false],
+                [1, true],
+            ]);
+            const mockDisplay = new MockSignalSource();
+            mockDisplay.get_monitor_in_fullscreen = idx => Boolean(fullscreenByMonitor.get(idx));
+            const mockStage = new MockSignalSource();
+            mockStage.get_key_focus = () => null;
+            globalThis.global = {
+                display: mockDisplay,
+                stage: mockStage,
+            };
+
+            class MultiMonitorMockSettings extends MockSignalSource {
+                constructor(initial = {}) {
+                    super();
+                    this._values = {...initial};
+                }
+
+                get_string(key) {
+                    return this._values[key];
+                }
+
+                get_int(key) {
+                    return this._values[key];
+                }
+
+                setValue(key, value) {
+                    this._values[key] = value;
+                    this.emit(`changed::${key}`);
+                }
+            }
+
+            const settings = new MultiMonitorMockSettings({
+                'break-alert-mode': 'overlay',
+                'top-margin': 6,
+            });
+
+            const overlayView = new FocusBreakOverlayView(tracker);
+            const bannerView = new FocusBreakBannerView(tracker, settings);
+
+            let overlayShowCalls = 0;
+            let overlayHideCalls = 0;
+            let bannerShowCalls = 0;
+            const origOverlayShow = overlayView.show.bind(overlayView);
+            const origOverlayHide = overlayView.hide.bind(overlayView);
+            const origBannerShow = bannerView.show.bind(bannerView);
+            overlayView.show = args => {
+                overlayShowCalls += 1;
+                return origOverlayShow(args);
+            };
+            overlayView.hide = () => {
+                overlayHideCalls += 1;
+                return origOverlayHide();
+            };
+            bannerView.show = args => {
+                bannerShowCalls += 1;
+                return origBannerShow(args);
+            };
+
+            const capsuleFullscreenUpdates = [];
+            let capsuleInFullscreen = false;
+            const mockCapsuleView = {
+                updateFullscreen(inFullscreen) {
+                    const next = Boolean(inFullscreen);
+                    if (capsuleInFullscreen === next)
+                        return;
+                    capsuleInFullscreen = next;
+                    capsuleFullscreenUpdates.push(next);
+                },
+            };
+
+            const alertService = new FocusBreakAlertService(tracker, settings, {
+                onPresentationChanged: presentation => {
+                    if (presentation.visible && presentation.mode === BREAK_ALERT_MODES.OVERLAY) {
+                        bannerView.hide({immediate: true});
+                        overlayView.show({
+                            breakPhase: presentation.breakPhase,
+                            timerState: presentation.timerState,
+                        });
+                    } else if (presentation.visible && presentation.mode === BREAK_ALERT_MODES.BANNER) {
+                        overlayView.hide();
+                        bannerView.show({
+                            breakPhase: presentation.breakPhase,
+                            timerState: presentation.timerState,
+                        });
+                    } else {
+                        const immediate = presentation.suppressedReason === 'lockscreen';
+                        overlayView.hide();
+                        bannerView.hide({immediate});
+                    }
+                },
+            });
+
+            const fullscreenService = new FocusFullscreenService(tracker, fullscreenState => {
+                mockCapsuleView.updateFullscreen(fullscreenState.primaryFullscreen);
+                alertService.updateFullscreen(fullscreenState);
+            });
+            fullscreenService.sync();
+
+            // 1. Secondary monitor is fullscreen while break-alert-mode is 'overlay':
+            //    overlay.show is NOT called, no modal grab is acquired, banner.show IS called on primary monitor,
+            //    and FocusCapsuleView is not hidden.
+            const initialPresentation = alertService.onPhaseFinished({
+                finishedPhase: FOCUS_PHASES.FOCUS,
+                nextPhase: FOCUS_PHASES.SHORT_BREAK,
+                state: {phase: FOCUS_PHASES.SHORT_BREAK, status: FOCUS_STATUS.IDLE, remainingSec: 300},
+            });
+            assertDeepEqual(initialPresentation, {
+                visible: true,
+                mode: BREAK_ALERT_MODES.BANNER,
+                suppressedReason: null,
+            });
+            assertEqual(overlayShowCalls, 0, 'Overlay must not open when secondary monitor is fullscreen');
+            assertEqual(mockEnv.modalGrabs.length, 0, 'No global modal grab may be acquired during secondary fullscreen');
+            assertEqual(bannerShowCalls, 1, 'Banner must open on primary monitor as non-modal fallback');
+            assertEqual(bannerView._visible, true);
+            assertEqual(overlayView._visible, false);
+            assertEqual(capsuleInFullscreen, false, 'Capsule must stay visible when only secondary monitor is fullscreen');
+            assertEqual(capsuleFullscreenUpdates.length, 0);
+
+            // 2. Secondary monitor exits fullscreen -> active break alert upgrades to overlay with modal grab
+            fullscreenByMonitor.set(1, false);
+            mockDisplay.emit('in-fullscreen-changed');
+            assertEqual(overlayShowCalls, 1);
+            assertEqual(overlayView._visible, true);
+            assertEqual(bannerView._visible, false);
+            assertEqual(mockEnv.modalGrabs.length, 1, 'Overlay acquires modal grab when no monitor is fullscreen');
+            assertEqual(overlayView._monitorActors.length, 2);
+
+            // 3. Secondary monitor enters fullscreen while overlay is open ->
+            //    overlay.hide is called, modal grab is popped, actors are destroyed, and banner opens
+            const hideCountBefore = overlayHideCalls;
+            fullscreenByMonitor.set(1, true);
+            mockDisplay.emit('in-fullscreen-changed');
+            assert(overlayHideCalls > hideCountBefore, 'Overlay.hide must be called when secondary enters fullscreen');
+            assertEqual(overlayView._visible, false);
+            assertEqual(mockEnv.popModalCalls, 1, 'Active modal grab must be released immediately');
+            assertEqual(overlayView._monitorActors.length, 0, 'Overlay actors must be destroyed');
+            assertEqual(bannerView._visible, true, 'Banner must open on primary monitor');
+            assertEqual(capsuleInFullscreen, false, 'Capsule remains unaffected by secondary fullscreen');
+
+            // 4. Primary monitor enters fullscreen -> both views suppressed, capsule hides
+            fullscreenByMonitor.set(0, true);
+            mockDisplay.emit('in-fullscreen-changed');
+            assertEqual(overlayView._visible, false);
+            assertEqual(bannerView._visible, false);
+            assertEqual(capsuleInFullscreen, true, 'Capsule hides when primary monitor enters fullscreen');
+            assertDeepEqual(capsuleFullscreenUpdates, [true]);
+
+            // 5. Primary exits fullscreen while secondary stays fullscreen with mode='banner' ->
+            //    banner shows on primary monitor and capsule restores
+            settings.setValue('break-alert-mode', 'banner');
+            fullscreenByMonitor.set(0, false);
+            mockDisplay.emit('in-fullscreen-changed');
+            assertEqual(bannerView._visible, true);
+            assertEqual(overlayView._visible, false);
+            assertEqual(capsuleInFullscreen, false);
+            assertDeepEqual(capsuleFullscreenUpdates, [true, false]);
+
+            tracker.dispose();
+        } finally {
+            tracker.dispose();
             if (hadGlobal)
                 globalThis.global = prevGlobal;
             else

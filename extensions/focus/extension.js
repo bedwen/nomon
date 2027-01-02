@@ -334,9 +334,9 @@ export default class NomonFocusExtension extends Extension {
         capsuleView.updateHostState(hostMonitor.getState());
         capsuleView.updateTimerState(timerService.getState());
 
-        const fullscreenService = new FocusFullscreenService(this._tracker, inFullscreen => {
-            capsuleView.updateFullscreen(inFullscreen);
-            breakAlertService.updateFullscreen(inFullscreen);
+        const fullscreenService = new FocusFullscreenService(this._tracker, fullscreenState => {
+            capsuleView.updateFullscreen(fullscreenState.primaryFullscreen);
+            breakAlertService.updateFullscreen(fullscreenState);
         });
         fullscreenService.sync();
 
