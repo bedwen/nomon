@@ -18,6 +18,7 @@ import {
     getNomonColors,
     resolveThemeState,
 } from '../shared/designTokens.js';
+import {resolveMonitorScaleFactor} from '../shared/popupModal.js';
 import {
     FOCUS_PHASES,
     FOCUS_STATUS,
@@ -3947,5 +3948,71 @@ export function notify(title, body) {
         }
         assert(winSrc.includes('Adw.AlertDialog'), 'focusWindow.js must use Adw.AlertDialog for close confirmation');
         assert(winSrc.includes('mergeSessionTags('), 'focusWindow.js updateSessions must use mergeSessionTags');
+    });
+
+    test('FocusCapsuleView and FocusBreakBannerView cap primaryMonitor scale via resolveMonitorScaleFactor', async () => {
+        const [capsuleSrc, bannerSrc] = await Promise.all([
+            readTextFile('extensions/focus/ui/focusCapsuleView.js'),
+            readTextFile('extensions/focus/ui/focusBreakBannerView.js'),
+        ]);
+
+        for (const [label, src] of [
+            ['focusCapsuleView.js', capsuleSrc],
+            ['focusBreakBannerView.js', bannerSrc],
+        ]) {
+            assert(
+                src.includes("import {getStageScaleFactor, resolveMonitorScaleFactor} from '../lib/shared/popupModal.js';"),
+                `${label} must import getStageScaleFactor and resolveMonitorScaleFactor from ../lib/shared/popupModal.js`
+            );
+            assert(
+                src.includes('monitor: Main.layoutManager?.primaryMonitor ?? null') &&
+                src.includes('stageScaleFactor: getStageScaleFactor(St, globalThis.global?.stage ?? null)'),
+                `${label}._getScaleFactor() must cap Main.layoutManager.primaryMonitor against stageScaleFactor`
+            );
+        }
+
+        // Verify 100% primary monitor alongside 200% secondary monitor keeps scale 1
+        const primaryMonitor = {x: 0, y: 0, width: 1920, height: 1080, geometry_scale: 1};
+        const cappedScale = resolveMonitorScaleFactor({
+            monitor: primaryMonitor,
+            stageScaleFactor: 2,
+        });
+        assertEqual(cappedScale, 1);
+
+        const posCapped = computeCapsulePosition({
+            mode: FOCUS_PRESENTATION_MODES.STANDALONE,
+            monitor: primaryMonitor,
+            anchor: null,
+            capsuleWidth: 128,
+            capsuleHeight: 32,
+            topMargin: 6,
+            panelHeight: 32,
+            scaleFactor: cappedScale,
+        });
+        const pos1x = computeCapsulePosition({
+            mode: FOCUS_PRESENTATION_MODES.STANDALONE,
+            monitor: primaryMonitor,
+            anchor: null,
+            capsuleWidth: 128,
+            capsuleHeight: 32,
+            topMargin: 6,
+            panelHeight: 32,
+            scaleFactor: 1,
+        });
+        assertDeepEqual(posCapped, pos1x, 'Focus capsule on 100% primary monitor must position at 1x scale');
+
+        assertEqual(
+            resolveCompanionCapsuleHeight({
+                mode: FOCUS_PRESENTATION_MODES.COMPANION,
+                anchor: {x: 800, y: 6, width: 200, height: 32},
+                scaleFactor: cappedScale,
+            }),
+            resolveCompanionCapsuleHeight({
+                mode: FOCUS_PRESENTATION_MODES.COMPANION,
+                anchor: {x: 800, y: 6, width: 200, height: 32},
+                scaleFactor: 1,
+            }),
+            'Companion capsule height on 100% primary monitor must not double-scale'
+        );
     });
 });

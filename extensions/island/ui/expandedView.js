@@ -197,12 +197,10 @@ export class ExpandedUnifiedBar {
 
         if (this._leftSection?.actor && isActorAlive(this._leftSection.actor)) {
             this._leftSection.actor.x_expand = leftVisible && !rightVisible;
-            if (bothVisible) {
-                const maxWidthPx = Math.round(UNIFIED_LEFT_MAX_WIDTH_PX * getScaleFactor(this.actor));
-                this._leftSection.actor.set_style(`max-width: ${maxWidthPx}px;`);
-            } else {
+            if (bothVisible)
+                this._leftSection.actor.set_style(`max-width: ${UNIFIED_LEFT_MAX_WIDTH_PX}px;`);
+            else
                 this._leftSection.actor.set_style(null);
-            }
         }
 
         const changed = this.actor.visible !== anyVisible;

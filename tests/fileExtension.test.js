@@ -31,12 +31,14 @@ import {
     clampRectToWorkArea,
     computePointerCenteredPosition,
     destroyTopChromeActor,
+    getMonitorAtPoint,
     getStageScaleFactor,
     getWorkAreaAtPoint,
     getWorkAreaAtPointer,
     isPointInsideActorBounds,
     mountTopChromeActor,
     observeStageScaleFactor,
+    resolveMonitorScaleFactor,
 } from '../shared/popupModal.js';
 import {
     buildActionPlan,
@@ -4856,5 +4858,95 @@ describe('Nomon File - Tool-aware bounded batch concurrency', () => {
         assert(darkDotAlpha >= 0.45 && darkDotAlpha < 0.65, `Expected dark disabledDotAlpha in [0.45, 0.65), got ${darkDotAlpha}`);
         assert(lightDotAlpha >= 0.45 && lightDotAlpha < 0.65, `Expected light disabledDotAlpha in [0.45, 0.65), got ${lightDotAlpha}`);
         assert(hcDotAlpha >= 0.55 && hcDotAlpha < 0.80, `Expected high-contrast disabledDotAlpha in [0.55, 0.80), got ${hcDotAlpha}`);
+    });
+
+    test('shared resolveMonitorScaleFactor and getMonitorAtPoint handle mixed-DPI, fractional mode, and headless fallbacks', () => {
+        // Mixed-DPI: 100% external monitor alongside 200% laptop display (stage scale = 2)
+        assertEqual(
+            resolveMonitorScaleFactor({monitor: {geometry_scale: 1}, stageScaleFactor: 2}),
+            1,
+            '100% monitor must stay at scale 1 even when global stage scale is 2'
+        );
+
+        // GNOME 50/51 logical fractional mode: stage scale = 1, monitor geometry_scale = 2
+        assertEqual(
+            resolveMonitorScaleFactor({monitor: {geometry_scale: 2}, stageScaleFactor: 1}),
+            1,
+            'Logical fractional framebuffer mode (stageScaleFactor = 1) must not double-scale'
+        );
+
+        // Uniform HiDPI and 1x displays
+        assertEqual(resolveMonitorScaleFactor({monitor: {geometry_scale: 2}, stageScaleFactor: 2}), 2);
+        assertEqual(resolveMonitorScaleFactor({monitor: {geometry_scale: 1}, stageScaleFactor: 1}), 1);
+
+        // Single valid factor fallbacks
+        assertEqual(resolveMonitorScaleFactor({monitor: {geometry_scale: 2}, stageScaleFactor: null}), 2);
+        assertEqual(resolveMonitorScaleFactor({monitor: {geometry_scale: 2}, stageScaleFactor: 0}), 2);
+        assertEqual(resolveMonitorScaleFactor({monitor: {geometry_scale: 2}, stageScaleFactor: NaN}), 2);
+        assertEqual(resolveMonitorScaleFactor({monitor: null, stageScaleFactor: 2}), 2);
+        assertEqual(resolveMonitorScaleFactor({monitor: {geometry_scale: 0}, stageScaleFactor: 2}), 2);
+
+        // Invalid / headless defaults
+        assertEqual(resolveMonitorScaleFactor({monitor: null, stageScaleFactor: null}), 1);
+        assertEqual(resolveMonitorScaleFactor({monitor: {}, stageScaleFactor: -1}), 1);
+        assertEqual(resolveMonitorScaleFactor(), 1);
+
+        // getMonitorAtPoint resolves via Mtk.Rectangle + display, bounds fallback, and primaryMonitor fallback
+        const m0 = {x: 0, y: 0, width: 2880, height: 1800, geometry_scale: 2};
+        const m1 = {x: 2880, y: 0, width: 1920, height: 1080, geometry_scale: 1};
+        const layoutManager = {
+            primaryIndex: 0,
+            primaryMonitor: m0,
+            monitors: [m0, m1],
+        };
+        const FakeMtk = {
+            Rectangle: class {
+                constructor(rect) {
+                    Object.assign(this, rect);
+                }
+            },
+        };
+        const display = {
+            get_monitor_index_for_rect: rect => (rect.x >= 2880 ? 1 : 0),
+        };
+
+        assertEqual(getMonitorAtPoint(3200, 400, {layoutManager, display, Mtk: FakeMtk}), m1);
+        assertEqual(getMonitorAtPoint(500, 400, {layoutManager, display, Mtk: FakeMtk}), m0);
+        assertEqual(getMonitorAtPoint(3200, 400, {layoutManager, display: null, Mtk: null}), m1);
+        assertEqual(getMonitorAtPoint(NaN, NaN, {layoutManager, display: null, Mtk: null}), m0);
+        assertEqual(getMonitorAtPoint(100, 100, {layoutManager: null, display: null, Mtk: null}), null);
+    });
+
+    test('RadialMenuView resolves pointer monitor scale via resolveMonitorScaleFactor consistently with DropCapsuleView', async () => {
+        const viewSrc = await readTextFile('extensions/file/ui/radialMenuView.js');
+
+        assert(
+            viewSrc.includes("import Mtk from 'gi://Mtk';"),
+            'radialMenuView.js must import Mtk for pointer monitor lookup'
+        );
+        assert(
+            viewSrc.includes('resolveMonitorScaleFactor') &&
+            viewSrc.includes('getMonitorAtPoint'),
+            'radialMenuView.js must import resolveMonitorScaleFactor and getMonitorAtPoint from popupModal.js'
+        );
+        assert(
+            viewSrc.includes('_getScaleFactor(x = this._lastPointerX, y = this._lastPointerY)') &&
+            viewSrc.includes('this._scaleFactor = this._getScaleFactor(pointerX, pointerY);') &&
+            viewSrc.includes('this._getScaleFactor(this._lastPointerX, this._lastPointerY)'),
+            'radialMenuView.js must pass pointer coordinates into _getScaleFactor in open() and _onScaleFactorChanged()'
+        );
+        assert(
+            viewSrc.includes('display?.get_monitor_scale?.(idx)') &&
+            viewSrc.includes('resolveMonitorScaleFactor({monitor, stageScaleFactor})'),
+            'radialMenuView.js must cap monitor scale against stageScaleFactor consistently with dropCapsuleView.js'
+        );
+
+        // Verify mixed-DPI radial metrics on a 100% monitor alongside a 200% stage
+        const mixedScale = normalizeScaleFactor(resolveMonitorScaleFactor({
+            monitor: {geometry_scale: 1},
+            stageScaleFactor: 2,
+        }));
+        assertEqual(mixedScale, 1);
+        assertEqual(getScaledRadialMetrics(mixedScale).canvasSize, getScaledRadialMetrics(1).canvasSize);
     });
 });

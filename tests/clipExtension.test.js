@@ -19,7 +19,7 @@ import {
 
 import {listDirectory, readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
-import {animatePopupOpen} from '../shared/popupModal.js';
+import {animatePopupOpen, resolveMonitorScaleFactor} from '../shared/popupModal.js';
 import {ClipStorageService} from '../extensions/clip/services/clipStorageService.js';
 import {
     DEFAULT_FULL_PREVIEW_MAX_CHARS,
@@ -4455,5 +4455,49 @@ describe('Nomon Clip - Layout-Aware Virtual Paste & Multi-MIME Images', () => {
             serviceSrc.includes('resetNotificationState()'),
             'virtualPasteService.js must forward onError and expose resetNotificationState()'
         );
+    });
+
+    test('ClipPaletteView resolves target workArea monitor scale via resolveMonitorScaleFactor in mixed-DPI setups', async () => {
+        const viewSrc = await readTextFile('extensions/clip/ui/clipPaletteView.js');
+
+        assert(
+            viewSrc.includes("import Mtk from 'gi://Mtk';"),
+            'clipPaletteView.js must import Mtk for monitor lookup'
+        );
+        assert(
+            viewSrc.includes('getMonitorAtPoint') &&
+            viewSrc.includes('resolveMonitorScaleFactor'),
+            'clipPaletteView.js must import getMonitorAtPoint and resolveMonitorScaleFactor from popupModal.js'
+        );
+        assert(
+            viewSrc.includes('_getScaleFactor(workArea = this._lastWorkArea)') &&
+            viewSrc.includes('const scaleFactor = this._getScaleFactor(workArea);') &&
+            viewSrc.includes('return resolveMonitorScaleFactor({monitor, stageScaleFactor});'),
+            'clipPaletteView.js must resolve target monitor scale for workArea in _getScaleFactor and pass it to _applyLayout'
+        );
+
+        // Verify mixed-DPI palette rect and logical height stay at 1x on a 100% monitor when stage scale is 2
+        const externalWorkArea = {x: 2880, y: 32, width: 1920, height: 1048};
+        const cappedScale = resolveMonitorScaleFactor({
+            monitor: {geometry_scale: 1},
+            stageScaleFactor: 2,
+        });
+        assertEqual(cappedScale, 1);
+
+        const rect = computePaletteRect(externalWorkArea, {scaleFactor: cappedScale});
+        const expected1x = computePaletteRect(externalWorkArea, {scaleFactor: 1});
+        assertDeepEqual(rect, expected1x, '100% external monitor palette rect must match 1x geometry');
+        assertEqual(
+            Math.round(rect.height / cappedScale),
+            expected1x.height,
+            '_logicalPaletteHeight must remain uninflated on 100% external monitor'
+        );
+
+        // Verify logical fractional scaling mode (stageScaleFactor = 1, geometry_scale = 2)
+        const fractionalScale = resolveMonitorScaleFactor({
+            monitor: {geometry_scale: 2},
+            stageScaleFactor: 1,
+        });
+        assertEqual(fractionalScale, 1);
     });
 });
