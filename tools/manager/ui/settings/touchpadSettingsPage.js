@@ -17,12 +17,23 @@ import Gtk from 'gi://Gtk?version=4.0';
 
 import {getNomonColors, resolveThemeState} from '../../../../shared/designTokens.js';
 import {
+    APP_PROFILE_TEMPLATES,
+    MAX_APP_PROFILES,
+    MAX_GRID_TILE_SLOTS,
+    formatProfileSummary,
+    generateProfileId,
+    parseAppProfiles,
+    parseTokenInput,
+    serializeAppProfiles,
+} from '../../../../shared/touchpadProfileLogic.js';
+import {
     TOUCHPAD_UDEV_GROUP_NAME,
     TOUCHPAD_UDEV_INSTALL_COMMAND,
     TOUCHPAD_UDEV_RULE_PATH,
     formatTouchpadDiagnostics,
 } from '../../logic/touchpadDiagnosticsLogic.js';
 import {parseColorToRgba, roundedRectPath} from '../../previews/cairoHelpers.js';
+import {setButtonAccessibleLabel} from '../uiHelpers.js';
 import {
     bindComboRow,
     bindSpinRow,
@@ -37,6 +48,14 @@ import {
 
 const PAGE_TITLE = 'Nomon Touchpad Settings';
 const MAX_GRID_TILES = 9;
+const APP_PROFILES_KEY = 'app-profiles';
+const INHERIT_OPTION_ID = '__inherit__';
+const EDGE_OVERRIDE_FIELDS = Object.freeze([
+    {key: 'left', title: 'Left edge'},
+    {key: 'right', title: 'Right edge'},
+    {key: 'top', title: 'Top edge'},
+    {key: 'bottom', title: 'Bottom edge'},
+]);
 const UDEV_RULE_PATH = TOUCHPAD_UDEV_RULE_PATH;
 const UDEV_GROUP_NAME = TOUCHPAD_UDEV_GROUP_NAME;
 
@@ -299,12 +318,17 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
         title: 'Surface & Grid',
         icon_name: 'input-touchpad-symbolic',
     });
+    const profilesPage = new Adw.PreferencesPage({
+        title: 'App Profiles',
+        icon_name: 'view-list-symbolic',
+    });
     const permissionsPage = new Adw.PreferencesPage({
         title: 'Permissions',
         icon_name: 'security-high-symbolic',
     });
     disableNestedScroll(generalPage);
     disableNestedScroll(surfacePage);
+    disableNestedScroll(profilesPage);
     disableNestedScroll(permissionsPage);
 
     viewStack.add_titled_with_icon(
@@ -318,6 +342,12 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
         'surface',
         'Surface & Grid',
         'input-touchpad-symbolic'
+    );
+    viewStack.add_titled_with_icon(
+        profilesPage,
+        'profiles',
+        'App Profiles',
+        'view-list-symbolic'
     );
     viewStack.add_titled_with_icon(
         permissionsPage,
@@ -757,6 +787,420 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
             });
         }
     }
+
+    // 3b. Per-Application Profiles (WM_CLASS overrides bound to `app-profiles`)
+    const profilesGroup = new Adw.PreferencesGroup({
+        title: 'App Profiles',
+        description: 'Override edge sliders and center grid actions automatically based on the focused window WM_CLASS.',
+    });
+
+    const showProfileToast = message => {
+        callbacks?.onToast?.(message);
+    };
+
+    const readProfiles = () => parseAppProfiles(safeGetString(settings, APP_PROFILES_KEY, '[]'));
+    const saveProfiles = profiles => {
+        if (typeof settings.set_string === 'function')
+            settings.set_string(APP_PROFILES_KEY, serializeAppProfiles(profiles));
+    };
+
+    const edgeOverrideOptions = [{id: INHERIT_OPTION_ID, label: 'Inherit default'}, ...EDGE_ACTION_OPTIONS];
+    const gridOverrideBaseOptions = [{id: INHERIT_OPTION_ID, label: 'Inherit default'}, ...GRID_ACTION_OPTIONS];
+
+    const profileHeaderActions = new Gtk.Box({
+        orientation: Gtk.Orientation.HORIZONTAL,
+        spacing: 6,
+        valign: Gtk.Align.CENTER,
+    });
+
+    const presetPopoverBox = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 2,
+        margin_top: 4,
+        margin_bottom: 4,
+        margin_start: 4,
+        margin_end: 4,
+    });
+    const presetPopover = new Gtk.Popover({
+        child: presetPopoverBox,
+    });
+    const presetMenuBtn = new Gtk.MenuButton({
+        label: 'Add Preset',
+        popover: presetPopover,
+        valign: Gtk.Align.CENTER,
+        tooltip_text: 'Create an app profile from a built-in template',
+    });
+
+    const addProfileBtn = new Gtk.Button({
+        label: 'Add Profile',
+        valign: Gtk.Align.CENTER,
+        css_classes: ['suggested-action'],
+        tooltip_text: 'Create a new per-application touchpad profile',
+    });
+    setButtonAccessibleLabel(addProfileBtn, 'Add Profile', 'Create a new per-application touchpad profile');
+
+    profileHeaderActions.append(presetMenuBtn);
+    profileHeaderActions.append(addProfileBtn);
+    profilesGroup.set_header_suffix?.(profileHeaderActions);
+
+    let activeEditorScope = null;
+    let activeEditorDialog = null;
+
+    const openProfileEditor = existingProfile => {
+        if (tracker.disposed)
+            return null;
+
+        activeEditorScope?.dispose();
+        activeEditorScope = null;
+        if (activeEditorDialog) {
+            try {
+                activeEditorDialog.force_close?.();
+            } catch {
+                // Already closed
+            }
+            activeEditorDialog = null;
+        }
+
+        const isEdit = Boolean(existingProfile);
+        const editorScope = tracker.createScope();
+        activeEditorScope = editorScope;
+
+        const dialog = new Adw.Dialog({
+            title: isEdit ? 'Edit App Profile' : 'New App Profile',
+            content_width: 480,
+            content_height: 580,
+        });
+        activeEditorDialog = dialog;
+
+        const toolbarView = new Adw.ToolbarView();
+        const headerBar = new Adw.HeaderBar({
+            show_start_title_buttons: false,
+            show_end_title_buttons: false,
+        });
+
+        const cancelBtn = new Gtk.Button({label: 'Cancel'});
+        editorScope.connect(cancelBtn, 'clicked', () => dialog.close());
+        headerBar.pack_start(cancelBtn);
+
+        const saveBtn = new Gtk.Button({
+            label: 'Save',
+            css_classes: ['suggested-action'],
+        });
+        headerBar.pack_end(saveBtn);
+        toolbarView.add_top_bar(headerBar);
+
+        const prefPage = new Adw.PreferencesPage();
+
+        const matchGroup = new Adw.PreferencesGroup({
+            title: 'Application Matching',
+            description: 'Matches focused windows whose WM_CLASS contains any token below (case-insensitive).',
+        });
+        prefPage.add(matchGroup);
+
+        const nameRow = new Adw.EntryRow({
+            title: 'Profile name',
+            text: existingProfile?.name ?? '',
+            use_markup: false,
+        });
+        editorScope.connect(nameRow, 'changed', () => nameRow.remove_css_class?.('error'));
+        matchGroup.add(nameRow);
+
+        const classesRow = new Adw.EntryRow({
+            title: 'WM_CLASS tokens (comma-separated)',
+            text: Array.isArray(existingProfile?.matchClasses)
+                ? existingProfile.matchClasses.join(', ')
+                : '',
+            use_markup: false,
+        });
+        editorScope.connect(classesRow, 'changed', () => classesRow.remove_css_class?.('error'));
+        matchGroup.add(classesRow);
+
+        const enabledRow = new Adw.SwitchRow({
+            title: 'Profile enabled',
+            active: existingProfile ? existingProfile.enabled !== false : true,
+            use_markup: false,
+        });
+        matchGroup.add(enabledRow);
+
+        const edgeGroup = new Adw.PreferencesGroup({
+            title: 'Edge Slider Overrides',
+            description: 'Leave set to Inherit default to keep your global edge slider binding.',
+        });
+        prefPage.add(edgeGroup);
+
+        const edgeCombos = new Map();
+        for (const field of EDGE_OVERRIDE_FIELDS) {
+            const row = new Adw.ComboRow({
+                title: field.title,
+                use_markup: false,
+                model: Gtk.StringList.new(edgeOverrideOptions.map(opt => opt.label)),
+            });
+            const currentId = existingProfile?.edgeOverrides?.[field.key] ?? INHERIT_OPTION_ID;
+            const selectedIdx = Math.max(0, edgeOverrideOptions.findIndex(opt => opt.id === currentId));
+            row.set_selected?.(selectedIdx);
+            edgeCombos.set(field.key, row);
+            edgeGroup.add(row);
+        }
+
+        const gridGroup = new Adw.PreferencesGroup({
+            title: 'Center Grid Overrides',
+            description: 'Optionally override individual center grid tile slots for this application.',
+        });
+        prefPage.add(gridGroup);
+
+        const hasGridOverrides = Object.keys(existingProfile?.gridOverrides ?? {}).length > 0;
+        const gridExpander = new Adw.ExpanderRow({
+            title: 'Tile slot overrides',
+            subtitle: 'Expand to override specific center grid tiles (Tile 1–9).',
+            expanded: hasGridOverrides,
+            use_markup: false,
+        });
+
+        const gridCombos = new Map();
+        for (let i = 0; i < MAX_GRID_TILE_SLOTS; i++) {
+            const slotKey = String(i);
+            const currentId = existingProfile?.gridOverrides?.[slotKey] ?? INHERIT_OPTION_ID;
+            const slotOptions = buildOptionsWithCurrent(gridOverrideBaseOptions, currentId);
+            const row = new Adw.ComboRow({
+                title: `Tile ${i + 1}`,
+                use_markup: false,
+                model: Gtk.StringList.new(slotOptions.map(opt => opt.label)),
+            });
+            const selectedIdx = Math.max(0, slotOptions.findIndex(opt => opt.id === currentId));
+            row.set_selected?.(selectedIdx);
+            gridCombos.set(slotKey, {row, options: slotOptions});
+            gridExpander.add_row(row);
+        }
+        gridGroup.add(gridExpander);
+
+        const scroller = new Gtk.ScrolledWindow({
+            hscrollbar_policy: Gtk.PolicyType.NEVER,
+            vscrollbar_policy: Gtk.PolicyType.AUTOMATIC,
+            vexpand: true,
+            child: prefPage,
+        });
+        toolbarView.set_content(scroller);
+        dialog.set_child(toolbarView);
+
+        editorScope.connect(saveBtn, 'clicked', () => {
+            const name = (typeof nameRow.get_text === 'function' ? nameRow.get_text() : String(nameRow.text ?? '')).trim();
+            const rawTokens = typeof classesRow.get_text === 'function' ? classesRow.get_text() : String(classesRow.text ?? '');
+            const matchClasses = parseTokenInput(rawTokens);
+
+            if (!name) {
+                nameRow.add_css_class?.('error');
+                showProfileToast('Enter a profile name.');
+                return;
+            }
+            if (matchClasses.length === 0) {
+                classesRow.add_css_class?.('error');
+                showProfileToast('Enter at least one WM_CLASS token.');
+                return;
+            }
+
+            const edgeOverrides = {};
+            for (const [edgeKey, row] of edgeCombos.entries()) {
+                const idx = typeof row.get_selected === 'function' ? row.get_selected() : row.selected;
+                const chosen = edgeOverrideOptions[idx]?.id ?? INHERIT_OPTION_ID;
+                if (chosen !== INHERIT_OPTION_ID)
+                    edgeOverrides[edgeKey] = chosen;
+            }
+
+            const gridOverrides = {};
+            for (const [slotKey, entry] of gridCombos.entries()) {
+                const idx = typeof entry.row.get_selected === 'function'
+                    ? entry.row.get_selected()
+                    : entry.row.selected;
+                const chosen = entry.options[idx]?.id ?? INHERIT_OPTION_ID;
+                if (chosen !== INHERIT_OPTION_ID)
+                    gridOverrides[slotKey] = chosen;
+            }
+
+            const current = readProfiles();
+            if (!isEdit && current.length >= MAX_APP_PROFILES) {
+                showProfileToast(`Maximum of ${MAX_APP_PROFILES} app profiles reached.`);
+                return;
+            }
+
+            const nextProfile = {
+                id: isEdit ? existingProfile.id : generateProfileId(name, current),
+                name,
+                matchClasses,
+                enabled: typeof enabledRow.get_active === 'function'
+                    ? Boolean(enabledRow.get_active())
+                    : Boolean(enabledRow.active),
+                edgeOverrides,
+                gridOverrides,
+            };
+
+            const nextList = isEdit
+                ? current.map(p => (p.id === existingProfile.id ? nextProfile : p))
+                : [...current, nextProfile];
+
+            saveProfiles(nextList);
+            dialog.close();
+            showProfileToast(isEdit ? `Updated profile "${name}".` : `Added profile "${name}".`);
+        });
+
+        editorScope.connect(dialog, 'closed', () => {
+            if (activeEditorDialog === dialog)
+                activeEditorDialog = null;
+            if (activeEditorScope === editorScope)
+                activeEditorScope = null;
+            editorScope.dispose();
+        });
+
+        const parentWindow = container.get_root?.() ?? null;
+        if (parentWindow && typeof dialog.present === 'function')
+            dialog.present(parentWindow);
+
+        return dialog;
+    };
+
+    for (const template of APP_PROFILE_TEMPLATES) {
+        const presetBtn = new Gtk.Button({
+            label: template.name,
+            halign: Gtk.Align.FILL,
+            css_classes: ['flat'],
+        });
+        tracker.connect(presetBtn, 'clicked', () => {
+            presetPopover.popdown?.();
+            const current = readProfiles();
+            if (current.length >= MAX_APP_PROFILES) {
+                showProfileToast(`Maximum of ${MAX_APP_PROFILES} app profiles reached.`);
+                return;
+            }
+            const nextProfile = {
+                id: generateProfileId(template.name, current),
+                name: template.name,
+                matchClasses: [...template.matchClasses],
+                enabled: true,
+                edgeOverrides: {...template.edgeOverrides},
+                gridOverrides: {...template.gridOverrides},
+            };
+            saveProfiles([...current, nextProfile]);
+            showProfileToast(`Added ${template.name} preset profile.`);
+        });
+        presetPopoverBox.append(presetBtn);
+    }
+
+    tracker.connect(addProfileBtn, 'clicked', () => {
+        if (readProfiles().length >= MAX_APP_PROFILES) {
+            showProfileToast(`Maximum of ${MAX_APP_PROFILES} app profiles reached.`);
+            return;
+        }
+        openProfileEditor(null);
+    });
+
+    let profileRowsScope = null;
+    const renderedProfileRows = [];
+
+    const clearProfileRows = () => {
+        profileRowsScope?.dispose();
+        profileRowsScope = null;
+        while (renderedProfileRows.length > 0) {
+            const row = renderedProfileRows.pop();
+            profilesGroup.remove?.(row);
+        }
+    };
+
+    const renderProfiles = () => {
+        clearProfileRows();
+        if (tracker.disposed)
+            return;
+
+        profileRowsScope = tracker.createScope();
+        const profiles = readProfiles();
+        const atLimit = profiles.length >= MAX_APP_PROFILES;
+        addProfileBtn.sensitive = !atLimit;
+        presetMenuBtn.sensitive = !atLimit;
+
+        if (profiles.length === 0) {
+            const emptyRow = new Adw.ActionRow({
+                title: 'No custom app profiles',
+                subtitle: 'Add a profile or choose a category preset to override edges and grid tiles per application. Built-in browser top-edge switching remains active as a fallback when enabled.',
+                use_markup: false,
+                subtitle_lines: 3,
+            });
+            profilesGroup.add(emptyRow);
+            renderedProfileRows.push(emptyRow);
+            return;
+        }
+
+        for (const profile of profiles) {
+            const row = new Adw.ActionRow({
+                title: profile.name,
+                subtitle: formatProfileSummary(profile),
+                use_markup: false,
+                subtitle_lines: 2,
+            });
+
+            const toggle = new Gtk.Switch({
+                active: profile.enabled !== false,
+                valign: Gtk.Align.CENTER,
+                tooltip_text: 'Enable or disable profile',
+            });
+            profileRowsScope.connect(toggle, 'notify::active', () => {
+                const current = readProfiles();
+                const updated = current.map(p => (
+                    p.id === profile.id ? {...p, enabled: Boolean(toggle.active)} : p
+                ));
+                saveProfiles(updated);
+            });
+
+            const editBtn = new Gtk.Button({
+                icon_name: 'document-edit-symbolic',
+                valign: Gtk.Align.CENTER,
+                css_classes: ['flat'],
+                tooltip_text: 'Edit profile',
+            });
+            setButtonAccessibleLabel(editBtn, `Edit ${profile.name}`, `Edit app profile ${profile.name}`);
+            profileRowsScope.connect(editBtn, 'clicked', () => openProfileEditor(profile));
+
+            const deleteBtn = new Gtk.Button({
+                icon_name: 'user-trash-symbolic',
+                valign: Gtk.Align.CENTER,
+                css_classes: ['flat'],
+                tooltip_text: 'Delete profile',
+            });
+            setButtonAccessibleLabel(deleteBtn, `Delete ${profile.name}`, `Delete app profile ${profile.name}`);
+            profileRowsScope.connect(deleteBtn, 'clicked', () => {
+                const current = readProfiles();
+                const remaining = current.filter(p => p.id !== profile.id);
+                saveProfiles(remaining);
+                showProfileToast(`Removed profile "${profile.name}".`);
+            });
+
+            row.add_suffix(toggle);
+            row.add_suffix(editBtn);
+            row.add_suffix(deleteBtn);
+            profilesGroup.add(row);
+            renderedProfileRows.push(row);
+        }
+    };
+
+    renderProfiles();
+    if (typeof settings.connect === 'function') {
+        tracker.connect(settings, `changed::${APP_PROFILES_KEY}`, () => {
+            if (!tracker.disposed)
+                renderProfiles();
+        });
+    }
+    tracker.addCleanup(() => {
+        clearProfileRows();
+        activeEditorScope?.dispose();
+        activeEditorScope = null;
+        if (activeEditorDialog) {
+            try {
+                activeEditorDialog.force_close?.();
+            } catch {
+                // Already closed
+            }
+            activeEditorDialog = null;
+        }
+    });
+
+    profilesPage.add(profilesGroup);
 
     // 4. Physical Surface Setup Diagnostics (async via Manager callbacks; zero ../services/ imports)
     const diagnosticsGroup = new Adw.PreferencesGroup({

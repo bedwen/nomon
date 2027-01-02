@@ -5,6 +5,8 @@
  * Zero GI/GTK imports so it can be unit-tested headlessly.
  */
 
+import {resolveLockscreenAutoResumeState} from '../../../shared/focusPresetLogic.js';
+
 export const SETUP_BREAK_ALERT_OPTIONS = Object.freeze([
     Object.freeze({id: 'overlay', label: 'Full-Screen Overlay'}),
     Object.freeze({id: 'banner', label: 'Compact Banner'}),
@@ -70,6 +72,10 @@ export function normalizeSetupValues(raw = {}) {
         ? input.displayMode
         : DEFAULT_SETUP_VALUES.displayMode;
     const pauseOnLockscreen = Boolean(input.pauseOnLockscreen);
+    const lockscreenAutoResume = resolveLockscreenAutoResumeState(
+        pauseOnLockscreen,
+        input.autoResumeAfterUnlock
+    );
 
     return {
         focusDurationMin: clampDuration(
@@ -92,7 +98,7 @@ export function normalizeSetupValues(raw = {}) {
         ),
         soundEnabled: Boolean(input.soundEnabled),
         pauseOnLockscreen,
-        autoResumeAfterUnlock: pauseOnLockscreen && Boolean(input.autoResumeAfterUnlock),
+        autoResumeAfterUnlock: lockscreenAutoResume.active,
         breakAlertMode,
         displayMode,
     };

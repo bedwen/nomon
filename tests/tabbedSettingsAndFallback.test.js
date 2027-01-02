@@ -210,6 +210,7 @@ describe('Tabbed Touchpad & Inset Embedded Settings Pages', () => {
             [
                 {name: 'general', title: 'General & Mode'},
                 {name: 'surface', title: 'Surface & Grid'},
+                {name: 'profiles', title: 'App Profiles'},
                 {name: 'permissions', title: 'Permissions'},
             ]
         );

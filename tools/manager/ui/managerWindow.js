@@ -659,6 +659,7 @@ export class NomonManagerWindow {
             this._syncBulkActionButtons();
             this._syncSelectedDetail();
             this._synergyHub?.update(this._extensions, this._synergySchemaValues);
+            this._settingsPageOnSynergyUpdate?.(this._extensions, this._synergySchemaValues);
             this._profilesHub?.update(this._extensions);
         } finally {
             if (isInitialRender) {
@@ -793,6 +794,7 @@ export class NomonManagerWindow {
     setSynergySchemaValues(schemaValues) {
         this._synergySchemaValues = schemaValues ?? null;
         this._synergyHub?.update(this._extensions, this._synergySchemaValues);
+        this._settingsPageOnSynergyUpdate?.(this._extensions, this._synergySchemaValues);
     }
 
     setShortcutsOverview(overview) {
@@ -2277,6 +2279,7 @@ export class NomonManagerWindow {
         this._settingsPageScope = null;
         this._settingsPageUuid = null;
         this._settingsPageOnThemeChange = null;
+        this._settingsPageOnSynergyUpdate = null;
         if (this._embeddedSettingsContainer) {
             let child = this._embeddedSettingsContainer.get_first_child?.();
             while (child) {
@@ -2303,12 +2306,21 @@ export class NomonManagerWindow {
         this._settingsPageUuid = ext.uuid;
 
         const settings = this._callbacks?.onGetExtensionSettings?.(ext) ?? null;
+        const settingsCallbacks = {
+            ...this._callbacks,
+            onOpenIntegrations: this._callbacks?.onOpenIntegrations ?? (() => this.setActiveHub('synergy')),
+            onGetSynergySnapshot: this._callbacks?.onGetSynergySnapshot ?? (() => ({
+                extensions: this._extensions,
+                schemaValues: this._synergySchemaValues,
+            })),
+            onToast: this._callbacks?.onToast ?? (message => this.showToast(message)),
+        };
         const built = buildExtensionSettingsPage({
             uuid: ext.uuid,
             extension: ext,
             settings,
             tracker: scope,
-            callbacks: this._callbacks,
+            callbacks: settingsCallbacks,
             themeState: this._themeState,
         });
         if (!built?.widget) {
@@ -2317,6 +2329,9 @@ export class NomonManagerWindow {
         }
         this._settingsPageOnThemeChange = typeof built.onThemeChange === 'function'
             ? built.onThemeChange
+            : null;
+        this._settingsPageOnSynergyUpdate = typeof built.onSynergyUpdate === 'function'
+            ? built.onSynergyUpdate
             : null;
         // Disable nested scrolling so inline PreferencesPage expands inside the unified detail scroll
         disableNestedPreferencesScroll(built.widget);

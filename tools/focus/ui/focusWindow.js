@@ -228,6 +228,7 @@ export class NomonFocusWindow {
 
         const appMenu = new Gio.Menu();
         appMenu.append('Run Setup Wizard', 'app.open-setup');
+        appMenu.append('Open Full Settings in Manager', 'app.open-manager-settings');
         const menuBtn = new Gtk.MenuButton({
             icon_name: 'open-menu-symbolic',
             tooltip_text: 'Main Menu',
