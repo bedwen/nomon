@@ -39,6 +39,7 @@ import {
     addItemToShelf,
     buildBatchCopyPayload,
     buildBatchCopyPlan,
+    buildSessionToken,
     clampSlotCount,
     clearShelfItems,
     collectBatchFileUris,
@@ -56,6 +57,7 @@ import {
     resizeShelfCapacity,
     serializeShelfState,
     serializeStateIfChanged,
+    shouldClearOnLogoutHydrate,
     togglePinItem,
 } from '../extensions/shelf/logic/shelfStoreLogic.js';
 import {OPEN_PREFERENCES_COOLDOWN_MS, ShelfDbusService} from '../extensions/shelf/services/shelfDbusService.js';
@@ -3382,6 +3384,510 @@ describe('Nomon Shelf - Skipped Count & Inline Status Feedback', () => {
             cssSrc.includes('.nomon-island-theme-high-contrast .nomon-island-shelf-slot-copied-badge') &&
             cssSrc.includes('.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-shelf-slot-copied-badge'),
             'Island stylesheet.css must style shelf slot Copied confirmation across dark, light, and high-contrast themes'
+        );
+    });
+});
+
+describe('Nomon Shelf - Screen-Lock Guard & Session-Scoped Clear-on-Logout', () => {
+    const flushAsync = async (cycles = 4) => {
+        for (let i = 0; i < cycles; i++) {
+            await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 10, () => {
+                resolve();
+                return GLib.SOURCE_REMOVE;
+            }));
+        }
+    };
+
+    test('buildSessionToken prioritizes XDG_SESSION_ID, supports deterministic fallbacks, and strips control chars', () => {
+        assertEqual(
+            buildSessionToken({
+                XDG_SESSION_ID: '  42\n ',
+                WAYLAND_DISPLAY: 'wayland-0',
+                DISPLAY: ':0',
+            }),
+            'xdg-session:42',
+            'XDG_SESSION_ID must take priority over fallback env values'
+        );
+
+        const fallbackA = buildSessionToken({
+            XDG_SESSION_ID: '   ',
+            DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+            WAYLAND_DISPLAY: 'wayland-0',
+            XDG_RUNTIME_DIR: '/run/user/1000',
+            USER: 'alice',
+        });
+        const fallbackB = buildSessionToken({
+            DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+            WAYLAND_DISPLAY: 'wayland-0',
+            XDG_RUNTIME_DIR: '/run/user/1000',
+            LOGNAME: 'alice',
+        });
+        assertEqual(fallbackA, fallbackB, 'fallback token must be deterministic across USER and LOGNAME');
+        assert(fallbackA.startsWith('fallback:'), 'fallback token must use fallback: prefix');
+        assert(fallbackA.includes('wayland=wayland-0'), 'fallback token must include available session values');
+
+        const differentFallback = buildSessionToken({
+            DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus-2',
+            WAYLAND_DISPLAY: 'wayland-1',
+        });
+        assert(fallbackA !== differentFallback, 'different fallback environments must yield different tokens');
+
+        assertEqual(
+            buildSessionToken({}),
+            'fallback:default',
+            'empty environment must yield deterministic default fallback token'
+        );
+        assertEqual(
+            buildSessionToken(null),
+            'fallback:default',
+            'null environment must yield deterministic default fallback token'
+        );
+    });
+
+    test('shouldClearOnLogoutHydrate distinguishes same-session unlock from new login session', () => {
+        assertEqual(
+            shouldClearOnLogoutHydrate({
+                clearOnLogout: false,
+                storedSessionToken: null,
+                currentSessionToken: 'xdg-session:2',
+            }),
+            false,
+            'must never clear when clearOnLogout is false'
+        );
+
+        assertEqual(
+            shouldClearOnLogoutHydrate({
+                clearOnLogout: true,
+                storedSessionToken: 'xdg-session:2',
+                currentSessionToken: 'xdg-session:2',
+            }),
+            false,
+            'matching session marker must not clear unpinned items on unlock'
+        );
+
+        assertEqual(
+            shouldClearOnLogoutHydrate({
+                clearOnLogout: true,
+                storedSessionToken: '  xdg-session:2\n',
+                currentSessionToken: 'xdg-session:2',
+            }),
+            false,
+            'matching session marker with surrounding whitespace must not clear'
+        );
+
+        assertEqual(
+            shouldClearOnLogoutHydrate({
+                clearOnLogout: true,
+                storedSessionToken: null,
+                currentSessionToken: 'xdg-session:2',
+            }),
+            true,
+            'missing session marker must trigger clear on new login'
+        );
+
+        assertEqual(
+            shouldClearOnLogoutHydrate({
+                clearOnLogout: true,
+                storedSessionToken: '   ',
+                currentSessionToken: 'xdg-session:2',
+            }),
+            true,
+            'blank session marker must trigger clear'
+        );
+
+        assertEqual(
+            shouldClearOnLogoutHydrate({
+                clearOnLogout: true,
+                storedSessionToken: 'xdg-session:2',
+                currentSessionToken: 'xdg-session:3',
+            }),
+            true,
+            'mismatched session marker must trigger clear on new login'
+        );
+
+        assertEqual(
+            shouldClearOnLogoutHydrate({
+                clearOnLogout: true,
+                storedSessionToken: 'xdg-session:2',
+                currentSessionToken: '',
+            }),
+            true,
+            'missing current session token must fail safe to clearing'
+        );
+    });
+
+    test('ShelfStorageService reads, writes (0700/0600), and deletes runtime session marker without following symlinks', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-shelf-session-marker-XXXXXX');
+        try {
+            const baseDir = GLib.build_filenamev([tmpDir, 'data']);
+            const runtimeDir = GLib.build_filenamev([tmpDir, 'runtime']);
+            const storage = new ShelfStorageService({baseDir, runtimeDir});
+
+            assertEqual(await storage.readSessionMarker(), null, 'missing marker must return null');
+
+            const wrote = await storage.writeSessionMarker('xdg-session:7');
+            assertEqual(wrote, true, 'writeSessionMarker must succeed');
+            assertEqual(await storage.readSessionMarker(), 'xdg-session:7');
+
+            const markerFile = Gio.File.new_for_path(storage.sessionMarkerPath);
+            const markerInfo = markerFile.query_info(
+                'unix::mode',
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                null
+            );
+            assertEqual(
+                markerInfo.get_attribute_uint32('unix::mode') & 0o777,
+                0o600,
+                'session marker file must be owner-only (0600)'
+            );
+
+            const dirInfo = markerFile.get_parent().query_info(
+                'unix::mode',
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                null
+            );
+            assertEqual(
+                dirInfo.get_attribute_uint32('unix::mode') & 0o777,
+                0o700,
+                'session marker runtime directory must be owner-only (0700)'
+            );
+
+            const deleted = await storage.deleteSessionMarker();
+            assertEqual(deleted, true, 'deleteSessionMarker must remove regular marker file');
+            assertEqual(await storage.readSessionMarker(), null, 'deleted marker must read back as null');
+
+            // Symlink refusal on read and delete
+            const decoyPath = GLib.build_filenamev([tmpDir, 'decoy.txt']);
+            GLib.file_set_contents(decoyPath, 'xdg-session:spoofed\n');
+            markerFile.make_symbolic_link(decoyPath, null);
+
+            assertEqual(
+                await storage.readSessionMarker(),
+                null,
+                'readSessionMarker must reject symlinked marker'
+            );
+            assertEqual(
+                await storage.deleteSessionMarker(),
+                false,
+                'deleteSessionMarker must refuse symlinked marker'
+            );
+            assertEqual(
+                Gio.File.new_for_path(decoyPath).query_exists(null),
+                true,
+                'symlink target must remain untouched'
+            );
+
+            // Empty runtimeDir (restricted environment) must degrade cleanly without throwing
+            const restrictedStorage = new ShelfStorageService({baseDir, runtimeDir: ''});
+            assertEqual(restrictedStorage.sessionMarkerPath, null);
+            assertEqual(await restrictedStorage.readSessionMarker(), null);
+            assertEqual(await restrictedStorage.writeSessionMarker('xdg-session:7'), false);
+            assertEqual(await restrictedStorage.deleteSessionMarker(), false);
+        } finally {
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('ShelfManagerService preserves unpinned items and cached images across same-session screen lock/unlock', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-shelf-lock-unlock-XXXXXX');
+        let tracker1 = new ResourceTracker();
+        let tracker2 = new ResourceTracker();
+        try {
+            const baseDir = GLib.build_filenamev([tmpDir, 'data']);
+            const runtimeDir = GLib.build_filenamev([tmpDir, 'runtime']);
+            const storage = new ShelfStorageService({baseDir, runtimeDir});
+            const pngBytes = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4]);
+            const pngBase64 = GLib.base64_encode(pngBytes);
+
+            const makeSettings = () => ({
+                get_int: key => (key === 'slot-count' ? 5 : key === 'max-image-size-mb' ? 10 : 0),
+                get_string: () => 'fifo',
+                get_boolean: key => key === 'persist-items' || key === 'clear-on-logout',
+            });
+
+            // 1. Initial login session
+            let resolveHydrated1;
+            const hydrated1 = new Promise(resolve => {
+                resolveHydrated1 = resolve;
+            });
+            const manager1 = new ShelfManagerService(tracker1, makeSettings(), storage, {
+                getSessionToken: () => 'xdg-session:10',
+                onStateChanged: () => resolveHydrated1(),
+            });
+            await hydrated1;
+            assertEqual(
+                await storage.readSessionMarker(),
+                'xdg-session:10',
+                'initial hydration with clear-on-logout enabled must write session marker'
+            );
+
+            const unpinnedText = manager1.addText('keep across lock');
+            const pinnedText = manager1.addText('pinned note');
+            manager1.togglePin(pinnedText.item.id);
+            const unpinnedImage = await manager1.addImageBase64('image/png', pngBase64, 'shot.png');
+            assertEqual(unpinnedImage.ok, true);
+            await manager1._persistPromise;
+
+            const cachedImagePath = storage.getImagePath(unpinnedImage.item.imageFile);
+            assertEqual(Gio.File.new_for_path(cachedImagePath).query_exists(null), true);
+
+            // 2. Simulate screen lock: disable() skips clearUnpinnedOnLogout() and disposes tracker
+            tracker1.dispose();
+            assertEqual(
+                await storage.readSessionMarker(),
+                'xdg-session:10',
+                'screen lock must leave session marker intact'
+            );
+
+            // 3. Simulate screen unlock in the same session: enable() constructs a new ShelfManagerService
+            let resolveHydrated2;
+            const hydrated2 = new Promise(resolve => {
+                resolveHydrated2 = resolve;
+            });
+            const manager2 = new ShelfManagerService(tracker2, makeSettings(), storage, {
+                getSessionToken: () => 'xdg-session:10',
+                onStateChanged: () => resolveHydrated2(),
+            });
+            await hydrated2;
+            await manager2._persistPromise;
+            await flushAsync();
+
+            const unlockedIds = manager2.getState().items.map(i => i.id);
+            assertDeepEqual(
+                unlockedIds,
+                [unpinnedText.item.id, pinnedText.item.id, unpinnedImage.item.id],
+                'same-session unlock must preserve unpinned text, pinned text, and unpinned image'
+            );
+            assertEqual(
+                Gio.File.new_for_path(cachedImagePath).query_exists(null),
+                true,
+                'same-session unlock must preserve cached image file on disk'
+            );
+        } finally {
+            tracker1.dispose();
+            tracker2.dispose();
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('ShelfManagerService clears unpinned items and cached images on new login session (marker mismatch or missing) and on logout', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-shelf-new-session-XXXXXX');
+        let tracker1 = new ResourceTracker();
+        let tracker2 = new ResourceTracker();
+        let tracker3 = new ResourceTracker();
+        try {
+            const baseDir = GLib.build_filenamev([tmpDir, 'data']);
+            const runtimeDir = GLib.build_filenamev([tmpDir, 'runtime']);
+            const storage = new ShelfStorageService({baseDir, runtimeDir});
+            const pngBytes = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 5, 6, 7, 8]);
+            const pngBase64 = GLib.base64_encode(pngBytes);
+
+            const makeSettings = () => ({
+                get_int: key => (key === 'slot-count' ? 5 : key === 'max-image-size-mb' ? 10 : 0),
+                get_string: () => 'fifo',
+                get_boolean: key => key === 'persist-items' || key === 'clear-on-logout',
+            });
+
+            // Session A starts and stages unpinned text, unpinned image, and pinned text
+            let resolveHydrated1;
+            const hydrated1 = new Promise(resolve => {
+                resolveHydrated1 = resolve;
+            });
+            const manager1 = new ShelfManagerService(tracker1, makeSettings(), storage, {
+                getSessionToken: () => 'xdg-session:10',
+                onStateChanged: () => resolveHydrated1(),
+            });
+            await hydrated1;
+
+            const unpinned1 = manager1.addText('ephemeral session A');
+            const pinned1 = manager1.addText('pinned forever');
+            manager1.togglePin(pinned1.item.id);
+            const img1 = await manager1.addImageBase64('image/png', pngBase64, 'ephemeral.png');
+            await manager1._persistPromise;
+            const img1Path = storage.getImagePath(img1.item.imageFile);
+            assertEqual(Gio.File.new_for_path(img1Path).query_exists(null), true);
+
+            // Simulate abrupt session end (SIGKILL without clearUnpinnedOnLogout) -> next login has new XDG_SESSION_ID
+            tracker1.dispose();
+
+            let resolveHydrated2;
+            const hydrated2 = new Promise(resolve => {
+                resolveHydrated2 = resolve;
+            });
+            const manager2 = new ShelfManagerService(tracker2, makeSettings(), storage, {
+                getSessionToken: () => 'xdg-session:11',
+                onStateChanged: () => resolveHydrated2(),
+            });
+            await hydrated2;
+            await manager2._persistPromise;
+            await flushAsync();
+
+            assertDeepEqual(
+                manager2.getState().items.map(i => i.id),
+                [pinned1.item.id],
+                'new login session with different XDG_SESSION_ID must clear unpinned items and keep pinned items'
+            );
+            assertEqual(
+                Gio.File.new_for_path(img1Path).query_exists(null),
+                false,
+                'cached image for unpinned item must be deleted on new login session'
+            );
+            assertEqual(
+                await storage.readSessionMarker(),
+                'xdg-session:11',
+                'new login session must update the runtime session marker'
+            );
+
+            // Add another unpinned item in session B, then perform a clean logout via clearUnpinnedOnLogout()
+            const unpinned2 = manager2.addText('ephemeral session B');
+            await manager2._persistPromise;
+            const removedOnLogout = await manager2.clearUnpinnedOnLogout();
+            assertDeepEqual(removedOnLogout.map(i => i.id), [unpinned2.item.id]);
+            assertEqual(
+                await storage.readSessionMarker(),
+                null,
+                'clearUnpinnedOnLogout must delete the runtime session marker'
+            );
+            tracker2.dispose();
+
+            // Even if an unpinned item somehow remained on disk without a marker (e.g. wiped $XDG_RUNTIME_DIR),
+            // hydrating with missing marker clears unpinned items and writes the new marker
+            await storage.saveItems([unpinned1.item, {...pinned1.item, pinned: true}]);
+            let resolveHydrated3;
+            const hydrated3 = new Promise(resolve => {
+                resolveHydrated3 = resolve;
+            });
+            const manager3 = new ShelfManagerService(tracker3, makeSettings(), storage, {
+                getSessionToken: () => 'xdg-session:12',
+                onStateChanged: () => resolveHydrated3(),
+            });
+            await hydrated3;
+            await manager3._persistPromise;
+            await flushAsync();
+
+            assertDeepEqual(
+                manager3.getState().items.map(i => i.id),
+                [pinned1.item.id],
+                'missing runtime session marker must clear unpinned items on hydrate'
+            );
+            assertEqual(await storage.readSessionMarker(), 'xdg-session:12');
+        } finally {
+            tracker1.dispose();
+            tracker2.dispose();
+            tracker3.dispose();
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('Enabling clear-on-logout mid-session immediately writes session marker so subsequent lock/unlock keeps items', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-shelf-toggle-logout-XXXXXX');
+        const tracker1 = new ResourceTracker();
+        const tracker2 = new ResourceTracker();
+        try {
+            const baseDir = GLib.build_filenamev([tmpDir, 'data']);
+            const runtimeDir = GLib.build_filenamev([tmpDir, 'runtime']);
+            const storage = new ShelfStorageService({baseDir, runtimeDir});
+
+            let clearOnLogout = false;
+            const handlers = new Map();
+            let nextSigId = 1;
+            const settings = {
+                get_int: key => (key === 'slot-count' ? 5 : key === 'max-image-size-mb' ? 10 : 0),
+                get_string: () => 'fifo',
+                get_boolean: key => {
+                    if (key === 'persist-items')
+                        return true;
+                    if (key === 'clear-on-logout')
+                        return clearOnLogout;
+                    return false;
+                },
+                connect: (sig, cb) => {
+                    const id = nextSigId++;
+                    handlers.set(id, {sig, cb});
+                    return id;
+                },
+                disconnect: id => handlers.delete(id),
+            };
+            const emitSetting = key => {
+                for (const {sig, cb} of handlers.values()) {
+                    if (sig === `changed::${key}`)
+                        cb(settings, key);
+                }
+            };
+
+            const manager1 = new ShelfManagerService(tracker1, settings, storage, {
+                getSessionToken: () => 'xdg-session:20',
+            });
+            await flushAsync();
+
+            assertEqual(
+                await storage.readSessionMarker(),
+                null,
+                'session marker should not be written while clear-on-logout is false'
+            );
+
+            const staged = manager1.addText('staged before enabling clear-on-logout');
+            await manager1._persistPromise;
+
+            // User enables clear-on-logout mid-session -> marker is written immediately
+            clearOnLogout = true;
+            emitSetting('clear-on-logout');
+            await flushAsync();
+            assertEqual(
+                await storage.readSessionMarker(),
+                'xdg-session:20',
+                'enabling clear-on-logout must immediately write the current session marker'
+            );
+
+            // Simulate screen lock/unlock in the same session -> item survives
+            tracker1.dispose();
+
+            let resolveHydrated2;
+            const hydrated2 = new Promise(resolve => {
+                resolveHydrated2 = resolve;
+            });
+            const manager2 = new ShelfManagerService(tracker2, settings, storage, {
+                getSessionToken: () => 'xdg-session:20',
+                onStateChanged: () => resolveHydrated2(),
+            });
+            await hydrated2;
+            assertDeepEqual(
+                manager2.getState().items.map(i => i.id),
+                [staged.item.id],
+                'item staged before toggling clear-on-logout must survive same-session lock/unlock'
+            );
+
+            // Turning clear-on-logout back off cleans up the runtime session marker
+            await flushAsync();
+            clearOnLogout = false;
+            emitSetting('clear-on-logout');
+            await flushAsync();
+            assertEqual(
+                await storage.readSessionMarker(),
+                null,
+                'disabling clear-on-logout must delete the runtime session marker'
+            );
+        } finally {
+            tracker1.dispose();
+            tracker2.dispose();
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('Shelf extension.js disable() guards clearUnpinnedOnLogout() with Main.sessionMode lock check', () => {
+        const extSrc = readRepoFile('extensions', 'shelf', 'extension.js');
+        const disableMatch = extSrc.match(/disable\(\)\s*\{[\s\S]*?\n    \}/);
+        assert(disableMatch !== null, 'NomonShelfExtension must define disable()');
+
+        const disableBody = disableMatch[0];
+        assert(
+            disableBody.includes('Main.sessionMode?.isLocked') &&
+            disableBody.includes("Main.sessionMode?.currentMode === 'unlock-dialog'"),
+            'disable() must check Main.sessionMode?.isLocked and unlock-dialog before calling clearUnpinnedOnLogout()'
+        );
+        assert(
+            /if\s*\(!isScreenLocked\)\s*\n\s*this\._manager\?\.clearUnpinnedOnLogout\?\.\(\)/.test(disableBody),
+            'disable() must skip clearUnpinnedOnLogout() when screen is locked'
         );
     });
 });

@@ -27,6 +27,7 @@ import {
     addItemToShelf,
     attachRemainingTtlMetadata,
     buildBatchCopyPlan,
+    buildSessionToken,
     clampSlotCount,
     clearShelfItems,
     collectBatchFileUris,
@@ -39,6 +40,7 @@ import {
     removeItemById,
     resizeShelfCapacity,
     resolveClearOnLogoutItems,
+    shouldClearOnLogoutHydrate,
     togglePinItem,
 } from '../logic/shelfStoreLogic.js';
 import {ensureAsyncHelpers} from './sharedAsyncLoader.js';
@@ -79,6 +81,18 @@ const MS_PER_MINUTE = 60 * 1000;
 
 const DEFAULT_REJECTION_NOTIFY_COOLDOWN_MS = 1500;
 
+function readDefaultSessionEnv() {
+    return {
+        XDG_SESSION_ID: GLib.getenv('XDG_SESSION_ID'),
+        DBUS_SESSION_BUS_ADDRESS: GLib.getenv('DBUS_SESSION_BUS_ADDRESS'),
+        WAYLAND_DISPLAY: GLib.getenv('WAYLAND_DISPLAY'),
+        DISPLAY: GLib.getenv('DISPLAY'),
+        XDG_RUNTIME_DIR: GLib.getenv('XDG_RUNTIME_DIR'),
+        USER: GLib.getenv('USER'),
+        LOGNAME: GLib.getenv('LOGNAME'),
+    };
+}
+
 export class ShelfManagerService {
     constructor(tracker, settings, storage, {
         onStateChanged = null,
@@ -91,6 +105,7 @@ export class ShelfManagerService {
         openInNomonFile = null,
         nowMs = () => GLib.get_monotonic_time() / 1000,
         wallClockMs = () => Date.now(),
+        getSessionToken = null,
         rejectionNotifyCooldownMs = DEFAULT_REJECTION_NOTIFY_COOLDOWN_MS,
     } = {}) {
         this._tracker = tracker;
@@ -106,6 +121,9 @@ export class ShelfManagerService {
         this._openInNomonFile = openInNomonFile;
         this._nowMs = typeof nowMs === 'function' ? nowMs : () => GLib.get_monotonic_time() / 1000;
         this._wallClockMs = typeof wallClockMs === 'function' ? wallClockMs : () => Date.now();
+        this._getSessionToken = typeof getSessionToken === 'function'
+            ? getSessionToken
+            : () => buildSessionToken(readDefaultSessionEnv());
         this._rejectionNotifyCooldownMs =
             Number.isFinite(rejectionNotifyCooldownMs) && rejectionNotifyCooldownMs >= 0
                 ? rejectionNotifyCooldownMs
@@ -316,6 +334,28 @@ export class ShelfManagerService {
         };
     }
 
+    async _writeSessionMarkerAsync(cancellable = null) {
+        if (this._disposed || !this._storage || typeof this._storage.writeSessionMarker !== 'function')
+            return;
+        try {
+            const token = this._getSessionToken();
+            if (token)
+                await this._storage.writeSessionMarker(token, cancellable);
+        } catch {
+            // Best-effort session marker persistence
+        }
+    }
+
+    async _deleteSessionMarkerAsync(cancellable = null) {
+        if (!this._storage || typeof this._storage.deleteSessionMarker !== 'function')
+            return;
+        try {
+            await this._storage.deleteSessionMarker(cancellable);
+        } catch {
+            // Best-effort session marker cleanup
+        }
+    }
+
     /**
      * Clears unpinned items on session shutdown/logout when `clear-on-logout`
      * is enabled. Pinned items are always preserved. Runs async storage writes
@@ -331,8 +371,10 @@ export class ShelfManagerService {
         const {items, removed} = resolveClearOnLogoutItems(this._items, {
             clearOnLogout: true,
         });
-        if (removed.length === 0)
+        if (removed.length === 0) {
+            await this._deleteSessionMarkerAsync(null);
             return [];
+        }
 
         this._mutationEpoch += 1;
         this._items = items;
@@ -345,6 +387,7 @@ export class ShelfManagerService {
                 await this._storage.deleteImages(filenames, null).catch(() => {});
             if (this._persistItems && typeof this._storage.saveItems === 'function')
                 await this._storage.saveItems(items.map(item => ({...item})), null).catch(() => {});
+            await this._deleteSessionMarkerAsync(null);
         }
 
         if (!this._disposed)
@@ -373,18 +416,44 @@ export class ShelfManagerService {
         const startEpoch = this._mutationEpoch;
         const cancellable = this._tracker.createCancellable();
         try {
+            let shouldClearForNewSession = false;
+            let currentSessionToken = null;
+            if (this._clearOnLogout) {
+                currentSessionToken = this._getSessionToken();
+                const storedSessionToken = typeof this._storage.readSessionMarker === 'function'
+                    ? await this._storage.readSessionMarker(cancellable).catch(() => null)
+                    : null;
+                if (this._disposed)
+                    return;
+                shouldClearForNewSession = shouldClearOnLogoutHydrate({
+                    clearOnLogout: true,
+                    storedSessionToken,
+                    currentSessionToken,
+                });
+                if (this._mutationEpoch !== startEpoch) {
+                    if (currentSessionToken && typeof this._storage.writeSessionMarker === 'function')
+                        await this._storage.writeSessionMarker(currentSessionToken, cancellable).catch(() => {});
+                    return;
+                }
+            }
+
             if (this._persistItems) {
                 const loaded = await this._storage.loadItems({
                     slotCount: this._slotCount,
                     maxImageBytes: this._maxImageBytes,
                     cancellable,
                 });
-                if (this._disposed || this._mutationEpoch !== startEpoch)
+                if (this._disposed)
                     return;
+                if (this._mutationEpoch !== startEpoch) {
+                    if (this._clearOnLogout && currentSessionToken && typeof this._storage.writeSessionMarker === 'function')
+                        await this._storage.writeSessionMarker(currentSessionToken, cancellable).catch(() => {});
+                    return;
+                }
                 const ttlMs = this._autoExpireTtlMs();
                 let nextItems = loaded;
                 let removedItems = [];
-                if (this._clearOnLogout) {
+                if (shouldClearForNewSession) {
                     const logoutRes = resolveClearOnLogoutItems(nextItems, {clearOnLogout: true});
                     nextItems = logoutRes.items;
                     removedItems.push(...logoutRes.removed);
@@ -403,6 +472,10 @@ export class ShelfManagerService {
                     this._persistAsync();
                 }
             }
+            if (this._disposed)
+                return;
+            if (this._clearOnLogout && currentSessionToken && typeof this._storage.writeSessionMarker === 'function')
+                await this._storage.writeSessionMarker(currentSessionToken, cancellable).catch(() => {});
             if (this._disposed || this._mutationEpoch !== startEpoch)
                 return;
             this._rescheduleExpiryTimer();
@@ -513,6 +586,11 @@ export class ShelfManagerService {
 
         if (key === 'clear-on-logout') {
             this._clearOnLogout = this._readBoolSetting('clear-on-logout', false);
+            const cancellable = this._tracker.createCancellable();
+            const markerOp = this._clearOnLogout
+                ? this._writeSessionMarkerAsync(cancellable)
+                : this._deleteSessionMarkerAsync(cancellable);
+            markerOp.finally(() => this._tracker.releaseCancellable(cancellable));
             this._emit();
             return;
         }
