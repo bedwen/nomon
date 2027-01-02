@@ -7,6 +7,8 @@
  * Zero GI, UI, or service imports.
  */
 
+import {normalizeTranslator} from './salahTranslator.js';
+
 export const LATITUDE_MIN = -90;
 export const LATITUDE_MAX = 90;
 export const LONGITUDE_MIN = -180;
@@ -51,7 +53,6 @@ export function hasConfiguredCoordinates(configured, latitude, longitude) {
 }
 
 const N_ = s => s;
-const identity = s => s;
 
 /**
  * Evaluates the consistent UI state of the "Enable Prayer Time Calculation"
@@ -61,11 +62,11 @@ const identity = s => s;
  * @param {boolean} configured
  * @param {number} latitude
  * @param {number} longitude
- * @param {(text: string) => string} [t]
+ * @param {((text: string) => string) | {t?: Function, tn?: Function, tp?: Function}} [t]
  * @returns {{canEnable: boolean, active: boolean, sensitive: boolean, subtitle: string}}
  */
-export function evaluateEnableToggleState(configured, latitude, longitude, t = identity) {
-    const translate = typeof t === 'function' ? t : identity;
+export function evaluateEnableToggleState(configured, latitude, longitude, t) {
+    const {t: translate} = normalizeTranslator(t);
     const canEnable = hasValidNonZeroCoordinates(latitude, longitude);
     if (!canEnable) {
         return {
@@ -91,8 +92,8 @@ export function evaluateEnableToggleState(configured, latitude, longitude, t = i
  * @param {{min: number, max: number, label: string, t?: (text: string) => string}} bounds
  * @returns {{valid: boolean, value: number | null, error: string}}
  */
-export function validateCoordinateInput(rawText, {min, max, label, t = identity}) {
-    const translate = typeof t === 'function' ? t : identity;
+export function validateCoordinateInput(rawText, {min, max, label, t}) {
+    const {t: translate} = normalizeTranslator(t);
     if (typeof rawText !== 'string') {
         return {
             valid: false,
@@ -149,19 +150,20 @@ export function validateCoordinateInput(rawText, {min, max, label, t = identity}
  * @param {(text: string) => string} [t]
  * @returns {{valid: boolean, latitude: number | null, longitude: number | null, latError: string, lonError: string}}
  */
-export function validateCoordinatePair(latText, lonText, t = identity) {
-    const translate = typeof t === 'function' ? t : identity;
+export function validateCoordinatePair(latText, lonText, t) {
+    const translator = normalizeTranslator(t);
+    const {t: translate} = translator;
     const lat = validateCoordinateInput(latText, {
         min: LATITUDE_MIN,
         max: LATITUDE_MAX,
         label: translate(N_('Latitude')),
-        t: translate,
+        t: translator,
     });
     const lon = validateCoordinateInput(lonText, {
         min: LONGITUDE_MIN,
         max: LONGITUDE_MAX,
         label: translate(N_('Longitude')),
-        t: translate,
+        t: translator,
     });
 
     return {

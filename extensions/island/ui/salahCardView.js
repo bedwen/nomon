@@ -10,6 +10,7 @@
  */
 
 import Clutter from 'gi://Clutter';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -27,6 +28,7 @@ const DEFAULT_SALAH_SLOTS = Object.freeze([
     {id: 'isha', label: 'Isha', time: '--:--', active: false},
 ]);
 const FALLBACK_CARD_HEIGHT = 72;
+const DEFAULT_SETUP_LABEL = 'Configure location in Nomon Salah';
 
 export class SalahCardView {
     constructor(tracker, {onOpenPreferences} = {}) {
@@ -61,6 +63,7 @@ export class SalahCardView {
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
+        this._hijriLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         this._header.add_child(this._hijriLabel);
 
         this._countdownLabel = new St.Label({
@@ -69,6 +72,7 @@ export class SalahCardView {
             y_align: Clutter.ActorAlign.CENTER,
             visible: false,
         });
+        this._countdownLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         this._header.add_child(this._countdownLabel);
         this.actor.add_child(this._header);
 
@@ -99,6 +103,7 @@ export class SalahCardView {
                 text: slot.label,
                 x_align: Clutter.ActorAlign.CENTER,
             });
+            nameLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
             const timeLabel = new St.Label({
                 style_class: 'nomon-island-salah-time',
                 text: slot.time,
@@ -114,8 +119,8 @@ export class SalahCardView {
         // Unconfigured setup CTA
         this._setupBtn = new St.Button({
             style_class: 'nomon-island-salah-setup-btn',
-            accessible_name: 'Configure location in Nomon Salah',
-            label: 'Configure location in Nomon Salah',
+            accessible_name: DEFAULT_SETUP_LABEL,
+            label: DEFAULT_SETUP_LABEL,
             x_expand: true,
             reactive: true,
             can_focus: true,
@@ -185,8 +190,14 @@ export class SalahCardView {
 
         if (!isObjectDisposed(this._grid))
             this._grid.visible = isConfigured;
-        if (!isObjectDisposed(this._setupBtn))
+        const setupLabel = typeof state.setupLabel === 'string' && state.setupLabel.trim().length > 0
+            ? state.setupLabel
+            : DEFAULT_SETUP_LABEL;
+        if (!isObjectDisposed(this._setupBtn)) {
+            this._setupBtn.label = setupLabel;
+            this._setupBtn.accessible_name = setupLabel;
             this._setupBtn.visible = !isConfigured;
+        }
 
         const hasCountdown = isConfigured && Boolean(state.nextPrayerLabel && state.nextPrayerIn);
         if (!isObjectDisposed(this._countdownLabel)) {

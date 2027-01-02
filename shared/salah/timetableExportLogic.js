@@ -14,9 +14,10 @@ import {
     normalizeClockFormat,
 } from './salahFormatLogic.js';
 import {getSalahLabel} from './salahReminderLogic.js';
+import {normalizeTranslator} from './salahTranslator.js';
 
 const N_ = s => s;
-const identity = s => s;
+const C_ = (_context, s) => s;
 
 export const TIMETABLE_COLUMNS = Object.freeze([
     N_('Date'),
@@ -37,7 +38,7 @@ export const FULL_GREGORIAN_MONTHS = Object.freeze([
     N_('February'),
     N_('March'),
     N_('April'),
-    N_('May'),
+    C_('month-long', 'May'),
     N_('June'),
     N_('July'),
     N_('August'),
@@ -90,11 +91,16 @@ export function formatIsoDate(year, month, day) {
  * @param {(text: string) => string} [t]
  * @returns {string}
  */
-export function formatMonthYearTitle(year, month, t = identity) {
-    const translate = typeof t === 'function' ? t : identity;
+export function formatMonthYearTitle(year, month, t) {
+    const {t: translate, tp} = normalizeTranslator(t);
     const rawMonth = FULL_GREGORIAN_MONTHS[month - 1];
-    const monthName = rawMonth ? translate(rawMonth) : String(month);
-    return `${monthName} ${year}`;
+    const monthName = month === 5
+        ? tp('month-long', 'May')
+        : (rawMonth ? translate(rawMonth) : String(month));
+    // Translators: Month and year heading format. Keep {month} and {year} placeholders.
+    return translate(N_('{month} {year}'))
+        .replace('{month}', monthName)
+        .replace('{year}', String(year));
 }
 
 function resolveDayOffsetMinutes(year, month, day, epochMs, getTimezoneOffsetMinutes) {
@@ -133,12 +139,12 @@ export function buildMonthlyTimetable({
     clockFormat = CLOCK_FORMAT_24H,
     getTimezoneOffsetMinutes = null,
     hijriAdjustment = undefined,
-    t = identity,
+    t,
 } = {}) {
     if (!calcConfig || typeof calcConfig !== 'object')
         throw new TypeError('calcConfig must be an object');
 
-    const translate = typeof t === 'function' ? t : identity;
+    const translator = normalizeTranslator(t);
     const totalDays = getDaysInMonth(year, month);
     const normalizedClockFormat = normalizeClockFormat(clockFormat);
     const effectiveHijriAdj = Number.isFinite(hijriAdjustment)
@@ -148,7 +154,7 @@ export function buildMonthlyTimetable({
     const rows = [];
 
     for (let day = 1; day <= totalDays; day++) {
-        const hijri = gregorianToHijri(year, month, day, effectiveHijriAdj, translate);
+        const hijri = gregorianToHijri(year, month, day, effectiveHijriAdj, translator);
         const isRamadan = typeof calcConfig.isRamadan === 'boolean'
             ? calcConfig.isRamadan
             : hijri.month === 9;
@@ -191,7 +197,7 @@ export function buildMonthlyTimetable({
                 times[id] = formatPrayerTime(timestamps[id], {
                     clockFormat: normalizedClockFormat,
                     utcOffsetMinutes: instantOffset,
-                    t: translate,
+                    t: translator,
                 });
             }
         }
@@ -201,7 +207,7 @@ export function buildMonthlyTimetable({
             month,
             day,
             isoDate: formatIsoDate(year, month, day),
-            gregorianDate: formatGregorianDate(year, month, day, translate),
+            gregorianDate: formatGregorianDate(year, month, day, translator),
             hijriDate: hijri.formatted,
             hijri,
             utcOffsetMinutes: dayUtcOffsetMinutes,
@@ -250,8 +256,8 @@ export function escapeCsvCell(value) {
  * @param {Array<object>} rows
  * @returns {string}
  */
-export function serializeTimetableCsv(rows, {t = identity} = {}) {
-    const translate = typeof t === 'function' ? t : identity;
+export function serializeTimetableCsv(rows, {t} = {}) {
+    const {t: translate} = normalizeTranslator(t);
     const list = Array.isArray(rows) ? rows : [];
     const lines = [TIMETABLE_COLUMNS.map(col => escapeCsvCell(translate(col))).join(',')];
 
@@ -387,10 +393,11 @@ export function serializeTimetableIcs(
         prodId = DEFAULT_ICS_PROD_ID,
         dtStamp = null,
         eventDurationMinutes = DEFAULT_ICS_EVENT_DURATION_MINUTES,
-        t = identity,
+        t,
     } = {}
 ) {
-    const translate = typeof t === 'function' ? t : identity;
+    const translator = normalizeTranslator(t);
+    const {t: translate} = translator;
     const list = Array.isArray(rows) ? rows : [];
     const safeProdId = sanitizeIcsToken(prodId, DEFAULT_ICS_PROD_ID);
     const safeTimeZone = sanitizeIcsToken(timeZone, '');
@@ -435,7 +442,7 @@ export function serializeTimetableIcs(
                 continue;
 
             const endMs = startMs + durationMs;
-            const label = getSalahLabel(id, translate);
+            const label = getSalahLabel(id, translator);
             const uid = `nomon-salah-${isoDate}-${id}@nomon.local`;
             const description = hijriDate
                 ? `${label} (${gregorianDate} / ${hijriDate})`

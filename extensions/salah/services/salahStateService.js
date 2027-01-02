@@ -17,6 +17,8 @@ const {formatGregorianDate, gregorianToHijri} = await import('../lib/shared/sala
     .catch(() => import('../../../shared/salah/hijriCalendar.js'));
 const {FIVE_SALAH, getSalahLabel} = await import('../lib/shared/salah/salahReminderLogic.js')
     .catch(() => import('../../../shared/salah/salahReminderLogic.js'));
+const {normalizeTranslator} = await import('../lib/shared/salah/salahTranslator.js')
+    .catch(() => import('../../../shared/salah/salahTranslator.js'));
 // Loaded from '../lib/shared/salah/salahSchedule.js' at runtime (with ../../../shared/ fallback for standalone GJS tests).
 const {
     addUtcDays,
@@ -41,6 +43,8 @@ import {
 
 export const MIN_REFRESH_DELAY_SEC = 1;
 export const MAX_REFRESH_DELAY_SEC = 3600;
+const N_ = s => s;
+export const DEFAULT_SETUP_LABEL = N_('Configure location in Nomon Salah');
 const MS_PER_MINUTE = 60_000;
 const US_PER_MINUTE = 60_000_000;
 const DESKTOP_INTERFACE_SCHEMA = 'org.gnome.desktop.interface';
@@ -223,14 +227,19 @@ export class SalahStateService {
             getNow = null,
             getUtcOffsetMinutes = null,
             systemBus = undefined,
-            t = s => s,
+            t,
+            tn,
+            tp,
         } = {}
     ) {
         this._tracker = tracker;
         this._settings = settings;
         this._notificationService = notificationService;
         this._onChange = onChange;
-        this._t = typeof t === 'function' ? t : (s => s);
+        this._translator = (t && typeof t === 'object')
+            ? normalizeTranslator(t)
+            : normalizeTranslator({t, tn, tp});
+        this._t = this._translator.t;
         this._getNow = typeof getNow === 'function'
             ? getNow
             : () => GLib.DateTime.new_now_local();
@@ -585,8 +594,9 @@ export class SalahStateService {
             cfg.longitude
         );
 
-        const gregorianDate = formatGregorianDate(year, month, day, this._t);
-        const hijriDate = gregorianToHijri(year, month, day, cfg.hijriAdjustment, this._t).formatted;
+        const gregorianDate = formatGregorianDate(year, month, day, this._translator);
+        const hijriDate = gregorianToHijri(year, month, day, cfg.hijriAdjustment, this._translator).formatted;
+        const setupLabel = this._t(DEFAULT_SETUP_LABEL);
         const methodId = cfg.method;
 
         if (!active) {
@@ -598,6 +608,7 @@ export class SalahStateService {
                 configured: false,
                 gregorianDate,
                 hijriDate,
+                setupLabel,
                 methodId,
                 nextPrayer: null,
                 nextPrayerLabel: '',
@@ -605,7 +616,7 @@ export class SalahStateService {
                 nextPrayerRemainingMinutes: 0,
                 prayers: FIVE_SALAH.map(id => ({
                     id,
-                    label: getSalahLabel(id, this._t),
+                    label: getSalahLabel(id, this._translator),
                     time: UNCONFIGURED_TIME_LABEL,
                     active: false,
                 })),
@@ -640,7 +651,7 @@ export class SalahStateService {
             } catch {
                 offsetMinutes = null;
             }
-            return formatLocalPrayerTime(ms, clockFormat, offsetMinutes, this._t);
+            return formatLocalPrayerTime(ms, clockFormat, offsetMinutes, this._translator);
         };
         let notificationPrayerTimes = null;
 
@@ -686,16 +697,17 @@ export class SalahStateService {
             configured: true,
             gregorianDate,
             hijriDate,
+            setupLabel,
             methodId,
             nextPrayer: activeId,
-            nextPrayerLabel: activeId ? getSalahLabel(activeId, this._t) : '',
+            nextPrayerLabel: activeId ? getSalahLabel(activeId, this._translator) : '',
             nextPrayerIn: next ? formatCountdownShort(next.remainingMs) : '',
             nextPrayerRemainingMinutes: next && Number.isFinite(next.remainingMs) && next.remainingMs > 0
                 ? Math.max(0, Math.ceil(next.remainingMs / MS_PER_MINUTE))
                 : 0,
             prayers: FIVE_SALAH.map(id => ({
                 id,
-                label: getSalahLabel(id, this._t),
+                label: getSalahLabel(id, this._translator),
                 time: todayTimes ? formatTime(todayTimes[id]) : UNCONFIGURED_TIME_LABEL,
                 active: id === activeId,
             })),
