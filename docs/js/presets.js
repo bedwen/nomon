@@ -18,6 +18,12 @@ export const AUDIO_OUTPUT_DEVICES = [
  {id: 'headphones', label: 'Studio Headphones', detail: 'USB Audio'},
  {id: 'monitor', label: 'Monitor Audio', detail: 'DisplayPort'},
 ];
+export const APP_MIXER_STREAMS = [
+ {id: 'music', label: 'Music', volume: 82},
+ {id: 'web', label: 'Web', volume: 65},
+ {id: 'calls', label: 'Calls', volume: 90},
+ {id: 'video', label: 'Video', volume: 54},
+];
 export const POWER_PROFILES = [
  {id: 'saver', label: 'Saver'},
  {id: 'balanced', label: 'Balanced'},
@@ -49,13 +55,13 @@ export const SCENE_HINTS = {
  fullscreen: 'Inset off & fullscreen: dock hides, Focus hides, and Island rests as a micro-capsule.',
 };
 export const MANAGER_EXTS = [
- {id: 'clip', name: 'Clip', uuid: 'clip@nomon.local', enabled: true, desc: 'Local clipboard palette with search, category filters, pinned snippets, smart text and color transforms, expandable inline preview/editor, Ctrl + 1–9 quick select, incognito pause, and color swatches.', preview: 'clip'},
+ {id: 'clip', name: 'Clip', uuid: 'clip@nomon.local', enabled: true, desc: 'Local clipboard palette with search, category filters, pinned snippets, smart text and color transforms, optional layout-aware virtual auto-paste, multi-MIME image support, inline preview/editor, Ctrl + 1–9 quick select, and incognito pause.', preview: 'clip'},
  {id: 'command', name: 'Command', uuid: 'command@nomon.local', enabled: true, desc: 'Offline keyboard command palette and launcher for installed apps, open windows, inline recursive calculator, universal unit conversion, system actions, and optional Clip, Shelf, Focus, and File D-Bus bridges.', preview: 'command'},
  {id: 'file', name: 'File', uuid: 'file@nomon.local', enabled: true, desc: 'Cursor radial wheel for non-destructive Convert, Clean, Compress, Archive, safe two-stage Extract, chained workflows, Merge and Split PDF, 90°/180° Rotate, SHA-256 checksums, and interactive notifications.', preview: 'file'},
  {id: 'focus', name: 'Focus', uuid: 'focus@nomon.local', enabled: true, desc: 'Pomodoro timer with companion capsule or integrated Island mode, lockscreen pause/auto-resume, +5m extension, quick mute, break alerts, automatic DND, and GTK 4 app with tag heatmap and CSV/JSON export.', preview: 'focus'},
  {id: 'inset', name: 'Inset', uuid: 'inset@nomon.local', enabled: true, desc: 'Automatic BSP tiling and maximized window padding with custom gaps, Smart Gaps, saveable workspace profiles, three-column and drag-snap layouts, multi-zone overlay, four-way directional focus, and floating rules.', preview: 'inset'},
- {id: 'island', name: 'Island', uuid: 'island@nomon.local', enabled: true, desc: 'Floating top capsule with clickable calendar agenda, unified BT/Wi-Fi/Power controls, frosted capsule sliders, Live Activity progress bar, media seek bar, audio output picker, mic toggle, and Shelf thumbnails.', preview: 'island'},
- {id: 'salah', name: 'Salah', badge: 'Experimental', uuid: 'salah@nomon.local', enabled: false, desc: 'Experimental offline prayer times and Hijri calendar computed locally via the Jean Meeus solar ephemeris with pre-prayer reminders, opt-in Silent Prayer Mode, and optional Island card.', preview: 'salah'},
+ {id: 'island', name: 'Island', uuid: 'island@nomon.local', enabled: true, desc: 'Floating top capsule with clickable calendar agenda, unified BT/Wi-Fi/Power controls, frosted sliders, scrollable per-app audio mixer, Live Activity progress bar, media seek bar, output picker, mic toggle, and Shelf thumbnails.', preview: 'island'},
+ {id: 'salah', name: 'Salah', badge: 'Experimental', uuid: 'salah@nomon.local', enabled: false, desc: 'Experimental offline prayer times and Hijri calendar with 140 offline city presets, local Jean Meeus solar ephemeris, pre-prayer reminders, opt-in Silent Prayer Mode, and optional Island card.', preview: 'salah'},
  {id: 'shelf', name: 'Shelf', badge: 'Beta', uuid: 'shelf@nomon.local', enabled: true, desc: 'Offline temporary drag-and-drop staging shelf (Super + Alt + S) for local files, text snippets, links, and images with 3–8 slots, optional TTL expiration (Off by default), Drop & Transform, and Island integration.', preview: 'shelf'},
  {id: 'touchpad', name: 'Touchpad', badge: 'Beta · Experimental', uuid: 'touchpad@nomon.local', enabled: false, desc: 'Experimental hybrid touchpad control surface with perimeter edge sliders, a center action grid, per-app profiles, and custom shortcut/command actions. Runs without root in Gesture mode, or with an optional read-only (MODE="0640") nomon-touchpad udev rule.', preview: 'touchpad'},
 ];
@@ -117,8 +123,9 @@ export const SHORTCUT_OVERVIEW_ITEMS = [
 export const MANAGER_SETTINGS_DEFS = {
  island: [
   {key: 'live-activity', label: 'Live Activity progress pill', desc: 'Show local task progress inside the compact bar.', value: true},
-  {key: 'status-capsule', label: 'Unified BT · Wi-Fi · Power capsule', desc: 'Keep radio and power toggles in the top header row.', value: true},
-  {key: 'audio-picker', label: 'Output picker & Mic toggle', desc: 'Show device dropdown and microphone mute beside volume.', value: true},
+  {key: 'show-app-volume-mixer', label: 'Per-app audio mixer', desc: 'Show scrollable per-app volume sliders in the audio drawer.', value: true},
+  {key: 'show-workspace-indicator', label: 'Workspace indicator', desc: 'Display the active workspace pill in the compact bar.', value: true},
+  {key: 'show-system-stats', label: 'Compact system stats', desc: 'Show live CPU and memory usage inside the compact pill.', value: false},
   {key: 'remote-art', label: 'Remote HTTPS album art', desc: 'Disabled by default to preserve offline privacy.', value: false},
  ],
  inset: [
@@ -134,9 +141,9 @@ export const MANAGER_SETTINGS_DEFS = {
   {key: 'synergy-shelf', label: 'Return Shelf job outputs', desc: 'Send transformed results back to Shelf.', value: true},
  ],
  clip: [
-  {key: 'smart-transforms', label: 'Smart text & color transforms', desc: 'Offer inline case, JSON, and hex/HSL conversions.', value: true},
+  {key: 'auto-paste', label: 'Layout-aware virtual auto-paste', desc: 'Optionally paste selected entries across keyboard layouts.', value: false},
+  {key: 'multi-mime-images', label: 'Multi-MIME image clipboard', desc: 'Preserve PNG, JPEG, WebP, and BMP image entries locally.', value: true},
   {key: 'exclude-secrets', label: 'Password manager exclusion', desc: 'Ignore entries copied from secret vaults.', value: true},
-  {key: 'incognito-pause', label: 'Incognito pause toggle', desc: 'Stop recording history until turned back off.', value: false},
   {key: 'quick-stage', label: 'Quick Stage to Shelf', desc: 'Allow sending entries directly to Nomon Shelf.', value: true},
  ],
  command: [
@@ -148,8 +155,8 @@ export const MANAGER_SETTINGS_DEFS = {
  focus: [
   {key: 'auto-dnd', label: 'Automatic Do Not Disturb', desc: 'Silence alerts while a focus phase is running.', value: true},
   {key: 'lockscreen-pause', label: 'Pause on screen lock', desc: 'Pause timer on lock and resume on unlock.', value: true},
-  {key: 'heatmap-stats', label: 'Tag heatmap analytics', desc: 'Track local session consistency in the Focus app.', value: true},
-  {key: 'salah-aware', label: 'Prayer-aware Pomodoro', desc: 'Suggest shorter sprints near prayer times.', value: false},
+  {key: 'synergy-inset-focus-profile', label: 'Inset Focus layout profile', desc: 'Apply Zen, Coding, Freeform, or Edge-to-Edge during Focus.', value: true},
+  {key: 'synergy-salah-buffer-minutes', label: 'Prayer buffer timing', desc: 'Reserve minutes before prayer when adjusting sprint length.', value: true},
  ],
  shelf: [
   {key: 'persist-items', label: 'Persist items across restarts', desc: 'Save staged items locally with owner-only permissions.', value: true},
@@ -158,10 +165,10 @@ export const MANAGER_SETTINGS_DEFS = {
   {key: 'drop-transform', label: 'Drop & Transform bridge', desc: 'Send staged items to Nomon File over local D-Bus.', value: true},
  ],
  salah: [
+  {key: 'city-preset', label: '140 offline city presets', desc: 'Select from 140 built-in world cities with zero network access.', value: true},
   {key: 'local-ephemeris', label: 'Local solar ephemeris', desc: 'Zero network calls; computed locally from coordinates.', value: true},
   {key: 'reminders', label: 'Pre-prayer reminders', desc: 'Show a calm reminder 15 minutes before prayer time.', value: true},
   {key: 'silent-mode', label: 'Silent Prayer Mode (opt-in)', desc: 'Temporarily mute output audio at prayer time (default Off).', value: false},
-  {key: 'pause-media', label: 'Pause media in Silent Mode', desc: 'Pause active local media when Silent Prayer Mode starts.', value: true},
  ],
  touchpad: [
   {key: 'gesture-mode', label: 'Root-free Gesture mode', desc: 'Runs inside the shell without extra permissions.', value: true},
@@ -210,6 +217,16 @@ export const SALAH_SCHEDULE = [
  {id: 'maghrib', name: 'Maghrib', time: '18:04', active: false},
  {id: 'isha', name: 'Isha', time: '19:28', active: false},
 ];
+export const SALAH_CITIES = [
+ {id: 'london', name: 'London', region: 'UK', times: ['05:14', '12:22', '15:38', '18:04', '19:28']},
+ {id: 'new-york', name: 'New York', region: 'US', times: ['05:31', '12:58', '16:21', '19:10', '20:32']},
+ {id: 'cairo', name: 'Cairo', region: 'Egypt', times: ['04:42', '12:01', '15:28', '18:11', '19:29']},
+ {id: 'istanbul', name: 'Istanbul', region: 'Europe/Asia', times: ['05:24', '13:09', '16:36', '19:19', '20:41']},
+ {id: 'tokyo', name: 'Tokyo', region: 'Japan', times: ['04:18', '11:46', '15:12', '17:54', '19:11']},
+ {id: 'jakarta', name: 'Jakarta', region: 'Indonesia', times: ['04:39', '11:55', '15:14', '17:52', '19:02']},
+ {id: 'sydney', name: 'Sydney', region: 'Australia', times: ['05:06', '12:34', '15:56', '18:22', '19:41']},
+ {id: 'sao-paulo', name: 'São Paulo', region: 'Brazil', times: ['05:02', '12:12', '15:31', '18:06', '19:18']},
+];
 export const TOUCHPAD_EDGES = [
  {id: 'left', label: 'Left edge', action: 'Brightness'},
  {id: 'right', label: 'Right edge', action: 'Volume'},
@@ -255,6 +272,8 @@ export function createInitialState() {
   lastVolume: 72,
   audioOutId: 'speakers',
   audioOutMenuOpen: false,
+  appMixerOpen: false,
+  appMixerVolumes: Object.fromEntries(APP_MIXER_STREAMS.map(s => [s.id, s.volume])),
   calendarOpen: false,
   btEnabled: true,
   wifiEnabled: true,
@@ -309,6 +328,8 @@ export function createInitialState() {
   shelfSelectedId: 1,
   shelfTtlMinutes: 0,
   salahSelectedId: 'asr',
+  salahCityId: 'london',
+  salahCityQuery: '',
   salahSilentOptIn: false,
   salahMuted: false,
   touchpadActiveZone: 'right',

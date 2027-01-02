@@ -1,4 +1,4 @@
-import {SVG_NS} from './presets.js?v=20';
+import {SVG_NS} from './presets.js?v=21';
 const SVG_PARSER = new DOMParser();
 export function replaceWithSvgMarkup(container, svgMarkup) {
  if (!container)

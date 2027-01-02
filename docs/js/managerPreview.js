@@ -4,13 +4,13 @@ import {
  PROFILE_PRESETS,
  SHORTCUT_OVERVIEW_ITEMS,
  SYNERGY_PRESETS,
-} from './presets.js?v=20';
-import {replaceWithSvgMarkup} from './domHelpers.js?v=20';
+} from './presets.js?v=21';
+import {replaceWithSvgMarkup} from './domHelpers.js?v=21';
 import {
  renderSalahInteractive,
  renderShelfInteractive,
  renderTouchpadInteractive,
-} from './extensionPreviews.js?v=20';
+} from './extensionPreviews.js?v=21';
 export function buildManagerPreviewSvg(kind, isActive) {
  const a = isActive ? '1' : '0.42';
  const accent = isActive ? '#78aeed' : 'rgba(245,245,247,0.45)';

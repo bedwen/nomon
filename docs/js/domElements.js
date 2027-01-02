@@ -50,6 +50,8 @@ export function queryStageElements() {
   expVolumeText: document.getElementById('expVolumeText'),
   expAudioOutBtn: document.getElementById('expAudioOutBtn'),
   expAudioOutMenu: document.getElementById('expAudioOutMenu'),
+  expAppMixerBtn: document.getElementById('expAppMixerBtn'),
+  expAppMixerDrawer: document.getElementById('expAppMixerDrawer'),
   expMicBtn: document.getElementById('expMicBtn'),
   expBrightnessRange: document.getElementById('expBrightnessRange'),
   expBrightnessText: document.getElementById('expBrightnessText'),

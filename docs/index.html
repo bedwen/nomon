@@ -19,7 +19,7 @@
 <link rel="icon" type="image/svg+xml" href="./assets/nomon-logo.svg">
 <link rel="preload" as="image" type="image/webp" href="./assets/wallpaper.webp" media="(min-width: 561px)" fetchpriority="high">
 <link rel="preload" as="image" type="image/webp" href="./assets/wallpaper-sm.webp" media="(max-width: 560px)" fetchpriority="high">
-<link rel="stylesheet" href="./styles.css?v=16">
+<link rel="stylesheet" href="./styles.css?v=17">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -172,7 +172,7 @@ make install</code></pre>
 <div class="exp-editor-chips" id="expEditorChips"></div>
 </div>
 <div class="exp-sliders-stack">
-<div class="exp-slider-line">
+<div class="exp-slider-line exp-slider-line-vol">
 <div class="exp-card exp-volume-row exp-capsule-slider" id="expVolumeCard">
 <button class="exp-volume-mute-btn" type="button" id="expMuteBtn" title="Mute audio" aria-label="Mute audio" aria-pressed="false">
 <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 6.2h2.5L8.5 3v10L5 9.8H2.5z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5"/></svg>
@@ -181,11 +181,15 @@ make install</code></pre>
 <span id="expVolumeText">72%</span>
 <button class="exp-inline-chip-btn" type="button" id="expAudioOutBtn" aria-expanded="false" aria-controls="expAudioOutMenu" aria-label="Select audio output device" title="Select audio output">▾</button>
 </div>
+<button class="exp-card exp-side-toggle" type="button" id="expAppMixerBtn" aria-expanded="false" aria-controls="expAppMixerDrawer" aria-label="Toggle per-app audio mixer" title="Per-app audio mixer">
+<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M4 2.5v11M8 2.5v11M12 2.5v11"/><circle cx="4" cy="6" r="1.4" fill="currentColor"/><circle cx="8" cy="10.5" r="1.4" fill="currentColor"/><circle cx="12" cy="5" r="1.4" fill="currentColor"/></svg>
+</button>
 <button class="exp-card exp-side-toggle" type="button" id="expMicBtn" aria-pressed="false" aria-label="Mute microphone" title="Mute microphone">
 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="2" width="5" height="8" rx="2.5"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2M5.5 14h5"/></svg>
 </button>
 </div>
 <div class="exp-card exp-audio-out-menu" id="expAudioOutMenu" role="group" aria-label="Audio output devices" hidden></div>
+<div class="exp-card exp-app-mixer-drawer" id="expAppMixerDrawer" role="group" aria-label="Per-app audio mixer" hidden></div>
 <div class="exp-slider-line">
 <div class="exp-card exp-volume-row exp-capsule-slider" id="expBrightnessCard">
 <span class="exp-slider-icon" aria-hidden="true">
@@ -355,7 +359,7 @@ make install</code></pre>
 <svg class="radial-svg" id="radialSvg" viewBox="0 0 456 456" xmlns="http://www.w3.org/2000/svg"></svg>
 <div class="radial-hub">
 <strong id="radialHubTitle">sample-image.png</strong>
-<span id="radialHubSub">Esc to cancel</span>
+<span id="radialHubSub">↑↓ · → Sub · Esc</span>
 </div>
 </div>
 </div>
@@ -650,7 +654,7 @@ make install</code></pre>
 <h3>Island</h3>
 <kbd class="suite-kbd">Super + Alt + I</kbd>
 </div>
-<p>Floating top capsule with clickable calendar agenda, unified BT · Wi-Fi · Power controls, session-based Keep-Awake toggle and compact indicator, frosted capsule sliders with output picker and mic mute, Night Light toggle, interactive Live Activity progress bar, media seek bar, grouped notifications, Shelf thumbnails, and fullscreen edge reveal (optional remote HTTPS album art is disabled by default).</p>
+<p>Floating top capsule with clickable calendar agenda, unified BT · Wi-Fi · Power controls, session-based Keep-Awake toggle and compact indicator, frosted capsule sliders with output picker, scrollable per-app audio mixer, and mic mute, Night Light toggle, interactive Live Activity progress bar, media seek bar, grouped notifications, Shelf thumbnails, and fullscreen edge reveal (optional remote HTTPS album art is disabled by default).</p>
 <button class="text-link" type="button" data-try="island">Preview →</button>
 </article>
 <article class="suite-row">
@@ -674,7 +678,7 @@ make install</code></pre>
 <h3>Clip</h3>
 <kbd class="suite-kbd">Super + V</kbd>
 </div>
-<p>Local clipboard palette with search, category filters, pinned snippets, smart text and color transforms, expandable inline preview and multi-line editor, numbered Ctrl + 1–9 quick-select shortcuts, incognito pause, color swatches, and password-manager exclusion.</p>
+<p>Local clipboard palette with search, category filters, pinned snippets, smart text and color transforms, optional layout-aware virtual auto-paste, multi-MIME image clipboard support, expandable inline preview and multi-line editor, numbered Ctrl + 1–9 quick-select shortcuts, incognito pause, color swatches, and password-manager exclusion.</p>
 <button class="text-link" type="button" data-try="clip">Preview →</button>
 </article>
 <article class="suite-row">
@@ -706,7 +710,7 @@ make install</code></pre>
 <h3>Salah <span class="suite-badge">Experimental</span></h3>
 <kbd class="suite-kbd">Island card</kbd>
 </div>
-<p>Offline prayer times and Hijri calendar computed locally via the Jean Meeus astronomical ephemeris with zero network access, next-prayer countdown, pre-prayer reminders, opt-in Silent Prayer Mode with Muted badge and Unmute Now action, and optional Island card integration.</p>
+<p>Offline prayer times and Hijri calendar with 140 offline city presets computed locally via the Jean Meeus astronomical ephemeris with zero network access, next-prayer countdown, pre-prayer reminders, opt-in Silent Prayer Mode with Muted badge and Unmute Now action, and optional Island card integration.</p>
 <button class="text-link" type="button" data-try="salah">Preview →</button>
 </article>
 <article class="suite-row">
@@ -973,6 +977,6 @@ make test-visual EXT=focus <span class="cmd-dim"># Headless GNOME Shell visual t
 </div>
 </div>
 </footer>
-<script type="module" src="./app.js?v=20"></script>
+<script type="module" src="./app.js?v=21"></script>
 </body>
 </html>

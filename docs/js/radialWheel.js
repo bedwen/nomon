@@ -1,4 +1,4 @@
-import {FILE_SLICES, SVG_NS} from './presets.js?v=20';
+import {FILE_SLICES, SVG_NS} from './presets.js?v=21';
 const CX = 228;
 const CY = 228;
 export function polar(r, angle) {
@@ -12,12 +12,27 @@ export function wedgePath(rIn, rOut, a0, a1) {
  const large = a1 - a0 > Math.PI ? 1 : 0;
  return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${rOut} ${rOut} 0 ${large} 1 ${x1.toFixed(2)} ${y1.toFixed(2)} L ${x2.toFixed(2)} ${y2.toFixed(2)} A ${rIn} ${rIn} 0 ${large} 0 ${x3.toFixed(2)} ${y3.toFixed(2)} Z`;
 }
+function getRadialHint(slice, inSub = false) {
+ if (inSub)
+  return '←/Bksp · Enter';
+ if (slice?.subs)
+  return '→ Sub · ↑↓ Next';
+ if (slice)
+  return 'Enter · ↑↓ Next';
+ return '↑↓ · → Sub · Esc';
+}
 export function createRadialWheelController({state, radialSvg, radialHubSub, showToast}) {
  let radialHubTimer = 0;
  let innerRingGroup = null;
  let subRingGroup = null;
  const sliceEntries = new Map();
  let renderedSubParentId = undefined;
+ let hintCtx = {slice: null, inSub: false};
+ function syncHint(slice, inSub = false) {
+  hintCtx = {slice, inSub};
+  if (radialHubSub)
+   radialHubSub.textContent = getRadialHint(slice, inSub);
+ }
  function renderRadialWheel(options = {}) {
   const {focusTarget = null} = options;
   const count = FILE_SLICES.length;
@@ -29,7 +44,7 @@ export function createRadialWheelController({state, radialSvg, radialHubSub, sho
    radialHubSub.textContent = `${slice.label} complete`;
    window.clearTimeout(radialHubTimer);
    radialHubTimer = window.setTimeout(() => {
-    radialHubSub.textContent = 'Esc to cancel';
+    syncHint(hintCtx.slice, hintCtx.inSub);
    }, 1200);
   };
   const triggerSubAction = (slice, subLabel) => {
@@ -37,7 +52,7 @@ export function createRadialWheelController({state, radialSvg, radialHubSub, sho
    showToast(`${slice.label} → ${subLabel} saved as sample-image_edited`);
    window.clearTimeout(radialHubTimer);
    radialHubTimer = window.setTimeout(() => {
-    radialHubSub.textContent = 'Esc to cancel';
+    syncHint(hintCtx.slice, hintCtx.inSub);
    }, 1000);
   };
   if (!innerRingGroup || !subRingGroup || !radialSvg.contains(innerRingGroup) || !radialSvg.contains(subRingGroup)) {
@@ -81,11 +96,13 @@ export function createRadialWheelController({state, radialSvg, radialHubSub, sho
      g.appendChild(dot);
     }
     g.addEventListener('mouseenter', () => {
+     syncHint(slice, false);
      if (slice.subs && state.activeRadialParent !== slice.id) {
       state.activeRadialParent = slice.id;
       renderRadialWheel();
      }
     });
+    g.addEventListener('focus', () => syncHint(slice, false));
     g.addEventListener('click', event => {
      event.stopPropagation();
      if (slice.subs) {
@@ -97,23 +114,29 @@ export function createRadialWheelController({state, radialSvg, radialHubSub, sho
      }
     });
     g.addEventListener('keydown', event => {
-     if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      event.stopPropagation();
+     const k = event.key;
+     const stop = () => { event.preventDefault(); event.stopPropagation(); };
+     const move = d => { stop(); renderRadialWheel({focusTarget: {kind: 'slice', id: FILE_SLICES[(i + d + count) % count].id}}); };
+     const close = () => { stop(); const p = state.activeRadialParent; state.activeRadialParent = null; renderRadialWheel({focusTarget: {kind: 'slice', id: p}}); };
+     if (k === 'ArrowDown') move(1);
+     else if (k === 'ArrowUp') move(-1);
+     else if (k === 'ArrowRight') {
+      if (slice.subs) { stop(); state.activeRadialParent = slice.id; renderRadialWheel({focusTarget: {kind: 'sub', index: 0}}); }
+      else move(1);
+     } else if (k === 'ArrowLeft') {
+      if (state.activeRadialParent !== null) close();
+      else move(-1);
+     } else if (k === 'Backspace' && state.activeRadialParent !== null) close();
+     else if (event.key === 'Enter' || event.key === ' ') {
+      stop();
       if (slice.subs) {
        const isOpen = state.activeRadialParent === slice.id;
        state.activeRadialParent = isOpen ? null : slice.id;
-       renderRadialWheel({focusTarget: {kind: 'slice', id: slice.id}});
+       renderRadialWheel({focusTarget: isOpen ? {kind: 'slice', id: slice.id} : {kind: 'sub', index: 0}});
       } else {
        triggerSliceAction(slice);
       }
-     } else if (event.key === 'Escape' && state.activeRadialParent !== null) {
-      event.preventDefault();
-      event.stopPropagation();
-      const parentId = state.activeRadialParent;
-      state.activeRadialParent = null;
-      renderRadialWheel({focusTarget: {kind: 'slice', id: parentId}});
-     }
+     } else if (event.key === 'Escape' && state.activeRadialParent !== null) close();
     });
     innerRingGroup.appendChild(g);
     sliceEntries.set(slice.id, {g, slice, mid});
@@ -162,20 +185,30 @@ export function createRadialWheelController({state, radialSvg, radialHubSub, sho
      st.setAttribute('dominant-baseline', 'central');
      st.textContent = subLabel;
      sg.appendChild(st);
+     sg.addEventListener('mouseenter', () => syncHint(slice, true));
+     sg.addEventListener('focus', () => syncHint(slice, true));
      sg.addEventListener('click', event => {
       event.stopPropagation();
       triggerSubAction(slice, subLabel);
      });
      sg.addEventListener('keydown', event => {
-      if (event.key === 'Enter' || event.key === ' ') {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
        event.preventDefault();
        event.stopPropagation();
-       triggerSubAction(slice, subLabel);
-      } else if (event.key === 'Escape') {
+       subRingGroup.children[(j + 1) % slice.subs.length]?.focus();
+      } else if (event.key === 'ArrowUp') {
+       event.preventDefault();
+       event.stopPropagation();
+       subRingGroup.children[(j - 1 + slice.subs.length) % slice.subs.length]?.focus();
+      } else if (event.key === 'ArrowLeft' || event.key === 'Backspace' || event.key === 'Escape') {
        event.preventDefault();
        event.stopPropagation();
        state.activeRadialParent = null;
        renderRadialWheel({focusTarget: {kind: 'slice', id: slice.id}});
+      } else if (event.key === 'Enter' || event.key === ' ') {
+       event.preventDefault();
+       event.stopPropagation();
+       triggerSubAction(slice, subLabel);
       }
      });
      subRingGroup.appendChild(sg);
@@ -184,8 +217,18 @@ export function createRadialWheelController({state, radialSvg, radialHubSub, sho
   }
   if (focusTarget?.kind === 'slice') {
    const targetEntry = sliceEntries.get(focusTarget.id);
-   if (targetEntry)
+   if (targetEntry) {
     targetEntry.g.focus();
+    syncHint(targetEntry.slice, false);
+   }
+  } else if (focusTarget?.kind === 'sub') {
+   const subEl = subRingGroup.children[focusTarget.index];
+   if (subEl) {
+    subEl.focus();
+    syncHint(activeEntry?.slice || null, true);
+   }
+  } else if (!radialHubTimer) {
+   syncHint(activeEntry?.slice || null, false);
   }
  }
  return {renderRadialWheel};
