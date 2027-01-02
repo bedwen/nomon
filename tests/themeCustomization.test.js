@@ -54,8 +54,9 @@ import {
 import {getStatsChartPalette, getTimerRingPalette} from '../tools/focus/logic/focusThemeLogic.js';
 import {buildFocusAppCss} from '../tools/focus/ui/styles.js';
 import {NomonFocusWindow} from '../tools/focus/ui/focusWindow.js';
-import {getPreviewPalette} from '../tools/manager/previews/cairoHelpers.js';
+import {drawDesktopBackdrop, getPreviewPalette, parseColorToRgba} from '../tools/manager/previews/cairoHelpers.js';
 import {NomonManagerWindow} from '../tools/manager/ui/managerWindow.js';
+import {resolveTouchpadPreviewColors} from '../tools/manager/ui/settings/touchpadSettingsPage.js';
 import {buildManagerCssForTheme} from '../tools/manager/ui/styles.js';
 
 import {assert, assertDeepEqual, assertEqual, describe, test} from './harness.js';
@@ -1141,6 +1142,7 @@ describe('Theme integration across Manager, Focus, and Shell extensions', () => 
 
         let cssLoadCalls = 0;
         let previewSetThemeCalls = 0;
+        const settingsThemeUpdates = [];
         const dialogUpdates = [];
         const hubUpdates = [];
 
@@ -1170,6 +1172,9 @@ describe('Theme integration across Manager, Focus, and Shell extensions', () => 
                 previewSetThemeCalls += 1;
             },
         };
+        win._settingsPageOnThemeChange = nextTheme => {
+            settingsThemeUpdates.push(nextTheme);
+        };
         win._appearanceDialog = {
             update(cfg, theme, gnome) {
                 dialogUpdates.push({cfg, theme, gnome});
@@ -1186,6 +1191,7 @@ describe('Theme integration across Manager, Focus, and Shell extensions', () => 
         win._syncTheme();
         assertEqual(cssLoadCalls, 0, 'Unchanged initial CSS must not trigger load_from_string');
         assertEqual(previewSetThemeCalls, 1, 'Initial fingerprint sync sets preview theme once');
+        assertEqual(settingsThemeUpdates.length, 1, 'Initial fingerprint sync forwards theme to embedded settings page once');
 
         // Switch mode from system -> dark while system is already dark: CSS & preview unchanged, dialog still updates
         dialogUpdates.length = 0;
@@ -1193,6 +1199,7 @@ describe('Theme integration across Manager, Focus, and Shell extensions', () => 
         win.setThemeConfig({...DEFAULT_THEME_CONFIG, mode: THEME_MODES.DARK});
         assertEqual(cssLoadCalls, 0, 'No-op CSS switch (system -> dark while dark) must skip load_from_string');
         assertEqual(previewSetThemeCalls, 1, 'No-op theme switch must skip previewCard.setTheme');
+        assertEqual(settingsThemeUpdates.length, 1, 'No-op theme switch must skip embedded settings page theme update');
         assertEqual(dialogUpdates.length, 1, 'Open Appearance dialog must still update on no-op CSS config change');
         assertEqual(dialogUpdates[0].cfg.mode, THEME_MODES.DARK);
         assertEqual(hubUpdates.length, 1, 'Appearance hub must still update on no-op CSS config change');
@@ -1201,12 +1208,22 @@ describe('Theme integration across Manager, Focus, and Shell extensions', () => 
         win.setThemeConfig({...DEFAULT_THEME_CONFIG, mode: THEME_MODES.LIGHT});
         assertEqual(cssLoadCalls, 1, 'Synchronous notify::dark during setThemeConfig must load CSS exactly once');
         assertEqual(previewSetThemeCalls, 2, 'Preview card must redraw exactly once on dark -> light switch');
+        assertEqual(settingsThemeUpdates.length, 2, 'Embedded settings page must receive theme update on dark -> light switch');
+        assertEqual(settingsThemeUpdates[1].dark, false, 'Forwarded theme must reflect light mode');
         assertEqual(win._applyingColorScheme, false);
 
         // Repeated identical light config must skip CSS reload and preview redraw
         win.setThemeConfig({...DEFAULT_THEME_CONFIG, mode: THEME_MODES.LIGHT});
         assertEqual(cssLoadCalls, 1, 'Repeated identical theme config must not reload CSS');
         assertEqual(previewSetThemeCalls, 2, 'Repeated identical theme config must not redraw preview');
+        assertEqual(settingsThemeUpdates.length, 2, 'Repeated identical theme config must not notify embedded settings page');
+
+        // Disposing embedded settings page clears theme callback so later theme changes are ignored
+        win._disposeSettingsPage();
+        assertEqual(win._settingsPageOnThemeChange, null, '_disposeSettingsPage must clear _settingsPageOnThemeChange');
+        win.setThemeConfig({...DEFAULT_THEME_CONFIG, mode: THEME_MODES.DARK});
+        assertEqual(settingsThemeUpdates.length, 2, 'Disposed embedded settings page must not receive further theme updates');
+        win.setThemeConfig({...DEFAULT_THEME_CONFIG, mode: THEME_MODES.LIGHT});
 
         // Exception in set_color_scheme must still reset _applyingColorScheme in finally
         shouldThrowOnScheme = true;
@@ -1489,6 +1506,85 @@ describe('Theme integration across Manager, Focus, and Shell extensions', () => 
         assert(
             !showMethodBody.includes('close-request'),
             'managerWindow.showAppearanceDialog must not connect unsupported close-request signal on Adw.Dialog'
+        );
+    });
+
+    test('Custom surface presets propagate to Touchpad preview colors, desktop backdrop, and Manager CSS status rules', () => {
+        const midnightDark = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: false},
+            themeConfig: {
+                mode: THEME_MODES.DARK,
+                surfacePreset: THEME_SURFACE_PRESETS.MIDNIGHT,
+                accentMode: THEME_ACCENT_MODES.PRESET,
+                accentPreset: 'purple',
+            },
+        });
+        const touchpadMidnight = resolveTouchpadPreviewColors(midnightDark);
+        assertDeepEqual(
+            touchpadMidnight.surfaceBase,
+            parseColorToRgba(SURFACE_PRESET_SPECS[THEME_SURFACE_PRESETS.MIDNIGHT].darkHex),
+            'Touchpad preview surfaceBase must reflect Midnight dark preset'
+        );
+
+        const customLight = resolveEffectiveTheme({
+            systemTheme: {dark: false, highContrast: false},
+            themeConfig: {
+                mode: THEME_MODES.LIGHT,
+                surfacePreset: THEME_SURFACE_PRESETS.CUSTOM,
+                customSurfaceHex: '#f5f0e6',
+            },
+        });
+        const touchpadCustomLight = resolveTouchpadPreviewColors(customLight);
+        assertDeepEqual(
+            touchpadCustomLight.surfaceBase,
+            parseColorToRgba('#f5f0e6'),
+            'Touchpad preview surfaceBase must reflect custom light surface'
+        );
+
+        const rgbaCalls = [];
+        const recordingCr = {
+            save() {},
+            restore() {},
+            clip() {},
+            newSubPath() {},
+            arc() {},
+            closePath() {},
+            setSource() {},
+            paint() {},
+            rectangle() {},
+            fill() {},
+            fillPreserve() {},
+            setLineWidth() {},
+            stroke() {},
+            setSourceRGBA(r, g, b, a) {
+                rgbaCalls.push([r, g, b, a]);
+            },
+        };
+        drawDesktopBackdrop(recordingCr, 320, 180, {
+            showTopBar: true,
+            showDock: true,
+            theme: midnightDark,
+        });
+        const [mr, mg, mb] = parseColorToRgba(midnightDark.colors.surfaceBase);
+        assert(
+            rgbaCalls.some(([r, g, b, a]) =>
+                Math.abs(r - mr) < 1e-6 && Math.abs(g - mg) < 1e-6 && Math.abs(b - mb) < 1e-6 && Math.abs(a - 0.86) < 1e-6
+            ),
+            'drawDesktopBackdrop top bar must reflect Midnight dark surfaceBase'
+        );
+        assert(
+            rgbaCalls.some(([r, g, b, a]) =>
+                Math.abs(r - mr) < 1e-6 && Math.abs(g - mg) < 1e-6 && Math.abs(b - mb) < 1e-6 && Math.abs(a - 0.88) < 1e-6
+            ),
+            'drawDesktopBackdrop dock must reflect Midnight dark surfaceBase'
+        );
+
+        const css = buildManagerCssForTheme(midnightDark);
+        const recordingBlocks = css.match(/button\.nomon-manager-keycap-recording(?:\s*,|\s*\{)/g) ?? [];
+        assertEqual(recordingBlocks.length, 1, 'Manager CSS must contain only one recording keycap rule');
+        assert(
+            css.includes(`color: ${midnightDark.colors.focusAccent};\n    border-color: ${midnightDark.colors.focusAccent};`),
+            'Manager CSS recording keycap rule must use custom focusAccent for text color'
         );
     });
 });

@@ -319,6 +319,7 @@ export class NomonManagerWindow {
         this._detailViewMode = 'overview';
         this._settingsPageScope = null;
         this._settingsPageUuid = null;
+        this._settingsPageOnThemeChange = null;
         this._settingsSearchEntry = null;
         this._settingsSearchBox = null;
         this._settingsSearchEmptyLabel = null;
@@ -1064,6 +1065,7 @@ export class NomonManagerWindow {
         if (nextFingerprint !== this._lastThemeFingerprint) {
             this._lastThemeFingerprint = nextFingerprint;
             this._previewCard?.setTheme(nextTheme);
+            this._settingsPageOnThemeChange?.(nextTheme);
         }
         this._appearanceDialog?.update?.(this._themeConfig, nextTheme, this._gnomeTheme);
         this._appearanceHub?.update?.(this._themeConfig, nextTheme, this._gnomeTheme);
@@ -2263,6 +2265,7 @@ export class NomonManagerWindow {
         this._settingsPageScope?.dispose();
         this._settingsPageScope = null;
         this._settingsPageUuid = null;
+        this._settingsPageOnThemeChange = null;
         if (this._embeddedSettingsContainer) {
             let child = this._embeddedSettingsContainer.get_first_child?.();
             while (child) {
@@ -2295,11 +2298,15 @@ export class NomonManagerWindow {
             settings,
             tracker: scope,
             callbacks: this._callbacks,
+            themeState: this._themeState,
         });
         if (!built?.widget) {
             this._disposeSettingsPage();
             return false;
         }
+        this._settingsPageOnThemeChange = typeof built.onThemeChange === 'function'
+            ? built.onThemeChange
+            : null;
         // Disable nested scrolling so inline PreferencesPage expands inside the unified detail scroll
         disableNestedPreferencesScroll(built.widget);
         this._embeddedSettingsContainer.append(built.widget);

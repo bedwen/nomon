@@ -10,6 +10,7 @@
  */
 
 import Cairo from 'cairo';
+import Gdk from 'gi://Gdk?version=4.0';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
@@ -58,7 +59,7 @@ import {
     unpackVariant,
 } from '../tools/manager/logic/extensionModel.js';
 import {PreviewRegistry} from '../tools/manager/logic/previewRegistry.js';
-import {drawMiniWindow, getPreviewPalette, parseColorToRgba} from '../tools/manager/previews/cairoHelpers.js';
+import {drawDesktopBackdrop, drawMiniWindow, getPreviewPalette, parseColorToRgba} from '../tools/manager/previews/cairoHelpers.js';
 import {
     createNomonPreviewRegistry,
     drawClipPreview,
@@ -92,6 +93,7 @@ import {ButtonLoadingController} from '../tools/manager/ui/buttonLoading.js';
 import {syncSecurityNoticeSection} from '../tools/manager/ui/detailSections.js';
 import {NomonManagerWindow} from '../tools/manager/ui/managerWindow.js';
 import {PreviewCard} from '../tools/manager/ui/previewCard.js';
+import {buildExtensionSettingsPage} from '../tools/manager/ui/settings/index.js';
 import {
     createBoundSwitchRow,
     createIntSpinRow,
@@ -102,6 +104,10 @@ import {
     parseHexToGdkRgba,
     safeSetStrv,
 } from '../tools/manager/ui/settings/settingsHelpers.js';
+import {
+    buildTouchpadSettingsPage,
+    resolveTouchpadPreviewColors,
+} from '../tools/manager/ui/settings/touchpadSettingsPage.js';
 import {buildManagerCss, buildManagerCssForTheme} from '../tools/manager/ui/styles.js';
 import {applyToneClass, setButtonAccessibleLabel} from '../tools/manager/ui/uiHelpers.js';
 
@@ -2274,6 +2280,236 @@ describe('Nomon Manager - Light Theme, High Contrast & Portability', () => {
         const hcDarkCss = buildManagerCssForTheme({dark: true, highContrast: true});
         assert(hcDarkCss.includes(NOMON_HIGH_CONTRAST_DARK_COLORS.surfaceBase), 'HC dark CSS must use pure black base');
         assert(hcDarkCss.includes('border: 2px solid'), 'HC dark CSS must use crisp 2px borders');
+
+        // Single button.nomon-manager-keycap-recording rule preserving focusAccent text color
+        for (const css of [lightCss, hcLightCss, hcDarkCss]) {
+            const matches = css.match(/button\.nomon-manager-keycap-recording(?:\s*,|\s*\{)/g) ?? [];
+            assertEqual(
+                matches.length,
+                1,
+                'CSS must emit a single button.nomon-manager-keycap-recording rule block'
+            );
+        }
+        const darkCss = buildManagerCssForTheme({dark: true, highContrast: false});
+        assert(
+            darkCss.includes(
+                `button.nomon-manager-keycap-recording,\nbutton.nomon-manager-keycap-recording:hover {\n    background-color:`
+            ) &&
+            darkCss.includes(`color: ${NOMON_COLORS.focusAccent};\n    border-color: ${NOMON_COLORS.focusAccent};`),
+            'Recording keycap rule must preserve focusAccent text color without inkHighlight override'
+        );
+
+        // Error and warning pill/card colors derive dynamically from semanticDanger and semanticWarning
+        const customSemanticTheme = {
+            dark: true,
+            highContrast: false,
+            hasCustomColors: true,
+            colors: {
+                ...NOMON_COLORS,
+                semanticDanger: '#123456',
+                semanticWarning: '#654321',
+            },
+        };
+        const customSemanticCss = buildManagerCssForTheme(customSemanticTheme);
+        assert(
+            customSemanticCss.includes('rgba(18, 52, 86, 0.18)'),
+            'errorPillBg must derive RGB from semanticDanger token'
+        );
+        assert(
+            customSemanticCss.includes('rgba(18, 52, 86, 0.42)'),
+            'errorPillBorder must derive RGB from semanticDanger token'
+        );
+        assert(
+            customSemanticCss.includes('rgba(18, 52, 86, 0.1)'),
+            'errorCardBg must derive RGB from semanticDanger token'
+        );
+        assert(
+            customSemanticCss.includes('rgba(18, 52, 86, 0.36)'),
+            'errorCardBorder must derive RGB from semanticDanger token'
+        );
+        assert(
+            customSemanticCss.includes('rgba(101, 67, 33, 0.16)'),
+            'warningPillBg must derive RGB from semanticWarning token'
+        );
+        assert(
+            customSemanticCss.includes('rgba(101, 67, 33, 0.38)'),
+            'warningPillBorder must derive RGB from semanticWarning token'
+        );
+
+        // Invalid semantic colors fall back safely without throwing
+        const invalidSemanticCss = buildManagerCssForTheme({
+            dark: true,
+            highContrast: false,
+            hasCustomColors: true,
+            colors: {
+                ...NOMON_COLORS,
+                semanticDanger: 'not-a-hex',
+                semanticWarning: null,
+            },
+        });
+        assert(
+            invalidSemanticCss.includes('.nomon-manager-pill-error'),
+            'Invalid semantic colors must still produce valid Manager CSS without throwing'
+        );
+    });
+
+    test('resolveTouchpadPreviewColors adapts to dark, light, High Contrast, custom surface, and invalid colors', () => {
+        const darkColors = resolveTouchpadPreviewColors({dark: true, highContrast: false});
+        const lightColors = resolveTouchpadPreviewColors({dark: false, highContrast: false});
+        const hcDarkColors = resolveTouchpadPreviewColors({dark: true, highContrast: true});
+        const hcLightColors = resolveTouchpadPreviewColors({dark: false, highContrast: true});
+
+        assertDeepEqual(darkColors.surfaceBase, parseColorToRgba(NOMON_COLORS.surfaceBase));
+        assertDeepEqual(lightColors.surfaceBase, parseColorToRgba(NOMON_LIGHT_COLORS.surfaceBase));
+        assertDeepEqual(hcDarkColors.surfaceBase, parseColorToRgba(NOMON_HIGH_CONTRAST_DARK_COLORS.surfaceBase));
+        assertDeepEqual(hcLightColors.surfaceBase, parseColorToRgba(NOMON_HIGH_CONTRAST_LIGHT_COLORS.surfaceBase));
+        assertDeepEqual(lightColors.inkPrimary, parseColorToRgba(NOMON_LIGHT_COLORS.inkPrimary));
+        assertDeepEqual(hcLightColors.borderExpanded, parseColorToRgba(NOMON_HIGH_CONTRAST_LIGHT_COLORS.borderExpanded));
+
+        const customSurfaceTheme = {
+            dark: true,
+            highContrast: false,
+            hasCustomColors: true,
+            colors: {
+                ...NOMON_COLORS,
+                surfaceBase: '#182430',
+                inkPrimary: '#ddeeff',
+            },
+        };
+        const customColors = resolveTouchpadPreviewColors(customSurfaceTheme);
+        assertDeepEqual(customColors.surfaceBase, parseColorToRgba('#182430'));
+        assertDeepEqual(customColors.inkPrimary, parseColorToRgba('#ddeeff'));
+
+        const invalidColors = resolveTouchpadPreviewColors({
+            dark: true,
+            highContrast: false,
+            hasCustomColors: true,
+            colors: {
+                ...NOMON_COLORS,
+                surfaceBase: 'invalid-color',
+            },
+        });
+        assertDeepEqual(invalidColors.surfaceBase, [1, 1, 1, 1]);
+    });
+
+    test('drawDesktopBackdrop uses custom dark colors.surfaceBase for top bar and bottom dock', () => {
+        const customSurface = '#1e2a38';
+        const [expectedR, expectedG, expectedB] = parseColorToRgba(customSurface);
+        const rgbaCalls = [];
+        const recordingCr = {
+            save() {},
+            restore() {},
+            clip() {},
+            newSubPath() {},
+            arc() {},
+            closePath() {},
+            setSource() {},
+            paint() {},
+            rectangle() {},
+            fill() {},
+            fillPreserve() {},
+            setLineWidth() {},
+            stroke() {},
+            setSourceRGBA(r, g, b, a) {
+                rgbaCalls.push([r, g, b, a]);
+            },
+        };
+
+        drawDesktopBackdrop(recordingCr, 320, 180, {
+            showTopBar: true,
+            showDock: true,
+            theme: {
+                dark: true,
+                highContrast: false,
+                hasCustomColors: true,
+                colors: {
+                    ...NOMON_COLORS,
+                    surfaceBase: customSurface,
+                },
+            },
+        });
+
+        const matchesCustom = (call, alpha) =>
+            Math.abs(call[0] - expectedR) < 1e-6 &&
+            Math.abs(call[1] - expectedG) < 1e-6 &&
+            Math.abs(call[2] - expectedB) < 1e-6 &&
+            Math.abs(call[3] - alpha) < 1e-6;
+
+        assert(
+            rgbaCalls.some(call => matchesCustom(call, 0.86)),
+            'drawDesktopBackdrop top bar must use custom colors.surfaceBase in dark mode'
+        );
+        assert(
+            rgbaCalls.some(call => matchesCustom(call, 0.88)),
+            'drawDesktopBackdrop bottom dock must use custom colors.surfaceBase in dark mode'
+        );
+    });
+
+    test('buildTouchpadSettingsPage and buildExtensionSettingsPage wire themeState and onThemeChange queue_draw safely', () => {
+        if (!(Gtk.is_initialized?.() || Gtk.init_check?.()) || !Gdk.Display.get_default?.())
+            return;
+
+        const tracker = new ResourceTracker();
+        const fakeSettings = {
+            settings_schema: {has_key: () => false},
+            get_string: (_k) => '2x3',
+            get_int: (_k) => 14,
+            get_double: (_k) => 1.2,
+            get_boolean: () => false,
+            get_strv: () => [],
+            connect: () => 1,
+            disconnect: () => {},
+        };
+
+        // Works without themeState (backward-compatible default resolution)
+        const defaultBuilt = buildTouchpadSettingsPage({
+            extension: {uuid: 'touchpad@nomon.local', name: 'Nomon Touchpad'},
+            settings: fakeSettings,
+            tracker,
+        });
+        assertEqual(typeof defaultBuilt.onThemeChange, 'function');
+
+        // Works through buildExtensionSettingsPage with explicit themeState
+        const built = buildExtensionSettingsPage({
+            uuid: 'touchpad@nomon.local',
+            extension: {uuid: 'touchpad@nomon.local', name: 'Nomon Touchpad'},
+            settings: fakeSettings,
+            tracker,
+            themeState: {dark: true, highContrast: false},
+        });
+        assertEqual(typeof built?.onThemeChange, 'function');
+
+        const findDrawingArea = root => {
+            if (!root)
+                return null;
+            if (root instanceof Gtk.DrawingArea)
+                return root;
+            let child = root.get_first_child?.();
+            while (child) {
+                const found = findDrawingArea(child);
+                if (found)
+                    return found;
+                child = child.get_next_sibling?.();
+            }
+            return null;
+        };
+
+        const drawingArea = findDrawingArea(built.widget);
+        assert(Boolean(drawingArea), 'Expected Gtk.DrawingArea inside Touchpad settings page');
+
+        let drawQueued = 0;
+        const origQueueDraw = drawingArea.queue_draw.bind(drawingArea);
+        drawingArea.queue_draw = () => {
+            drawQueued += 1;
+            origQueueDraw();
+        };
+
+        built.onThemeChange({dark: false, highContrast: false});
+        assertEqual(drawQueued, 1, 'onThemeChange must call drawingArea.queue_draw()');
+
+        tracker.dispose();
+        built.onThemeChange({dark: true, highContrast: true});
+        assertEqual(drawQueued, 1, 'onThemeChange must ignore updates after tracker disposal');
     });
 
     test('Cairo desktop previews render cleanly across light, dark, and High Contrast themes and PreviewCard redraws on theme change', () => {

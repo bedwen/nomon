@@ -50,7 +50,8 @@ export function hasEmbeddedSettingsPage(uuid) {
  * @param {object|null} options.settings
  * @param {import('../../../../shared/lifecycle.js').ResourceTracker} options.tracker
  * @param {object} [options.callbacks={}]
- * @returns {{widget: import('gi://Gtk?version=4.0').Widget, title: string}|null}
+ * @param {object|null} [options.themeState=null]
+ * @returns {{widget: import('gi://Gtk?version=4.0').Widget, title: string, onThemeChange?: (nextTheme: object|null) => void}|null}
  */
 export function buildExtensionSettingsPage({
     uuid,
@@ -58,6 +59,7 @@ export function buildExtensionSettingsPage({
     settings = null,
     tracker,
     callbacks = {},
+    themeState = null,
 }) {
     const builder = typeof uuid === 'string' ? SETTINGS_BUILDERS[uuid] : null;
     if (!builder)
@@ -71,5 +73,5 @@ export function buildExtensionSettingsPage({
         };
     }
 
-    return builder({extension, settings, tracker, callbacks});
+    return builder({extension, settings, tracker, callbacks, themeState});
 }
