@@ -52,7 +52,7 @@ jobs:
 
       - name: Build extensions and verify compiled schemas
         run: |
-          make build
+          ./scripts/build.sh --build --strict-i18n
           found=0
           for meta in extensions/*/metadata.json; do
             test -f "$meta"

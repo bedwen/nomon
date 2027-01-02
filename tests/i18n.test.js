@@ -966,3 +966,319 @@ describe('Gettext i18n — Full 9-Extension & GTK4 Tool Coverage', () => {
         }
     });
 });
+
+function createRestrictedPathWithoutMsgfmt(baseDir) {
+    const binDir = GLib.build_filenamev([baseDir, 'restricted-bin']);
+    GLib.mkdir_with_parents(binDir, 0o755);
+    const neededTools = [
+        'awk',
+        'basename',
+        'bash',
+        'cat',
+        'chmod',
+        'cp',
+        'dirname',
+        'env',
+        'find',
+        'git',
+        'glib-compile-schemas',
+        'grep',
+        'head',
+        'jq',
+        'ls',
+        'mkdir',
+        'python3',
+        'realpath',
+        'rm',
+        'sed',
+        'sort',
+        'xargs',
+        'zip',
+    ];
+    for (const tool of neededTools) {
+        const resolved = GLib.find_program_in_path(tool);
+        if (!resolved)
+            continue;
+        const linkPath = GLib.build_filenamev([binDir, tool]);
+        const linkFile = Gio.File.new_for_path(linkPath);
+        if (!linkFile.query_exists(null))
+            linkFile.make_symbolic_link(resolved, null);
+    }
+    return binDir;
+}
+
+describe('Gettext i18n — Optional msgfmt, Strict Mode & Update Tool Locales', () => {
+    test('build.sh --build and --install succeed with a single warning when msgfmt is missing', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-i18n-no-msgfmt-XXXXXX');
+        const tmpDist = GLib.build_filenamev([tmpRoot, 'dist']);
+        const tmpInstall = GLib.build_filenamev([tmpRoot, 'extensions']);
+        const tmpLocale = GLib.build_filenamev([tmpRoot, 'locale']);
+        try {
+            const restrictedBin = createRestrictedPathWithoutMsgfmt(tmpRoot);
+            const buildScript = GLib.build_filenamev([ROOT_DIR, 'scripts', 'build.sh']);
+
+            // Full --build across all extensions and tools without msgfmt
+            const buildRes = await execCommand([
+                '/usr/bin/env',
+                `PATH=${restrictedBin}`,
+                `DIST_DIR=${tmpDist}`,
+                buildScript,
+                '--build',
+            ]);
+            assertEqual(buildRes.ok, true, `build.sh --build should succeed without msgfmt: ${buildRes.stderr}`);
+            assert(
+                buildRes.stderr.includes('msgfmt') && buildRes.stderr.includes('gettext'),
+                `Expected stderr warning mentioning msgfmt and gettext, got:\n${buildRes.stderr}`
+            );
+            const warnLines = buildRes.stderr.split('\n').filter(line => line.includes('msgfmt not found'));
+            assertEqual(
+                warnLines.length,
+                1,
+                `Expected exactly 1 msgfmt warning across full build, got ${warnLines.length}:\n${buildRes.stderr}`
+            );
+
+            // Raw po/ must still be stripped and schemas must still be compiled
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([tmpDist, 'salah@nomon.local', 'po'])).query_exists(null),
+                false,
+                'Raw po/ directory must not be copied into dist/<uuid>/ when msgfmt is missing'
+            );
+            assertEqual(
+                Gio.File.new_for_path(
+                    GLib.build_filenamev([tmpDist, 'salah@nomon.local', 'schemas', 'gschemas.compiled'])
+                ).query_exists(null),
+                true,
+                'Compiled GSettings schema must still be generated when msgfmt is missing'
+            );
+
+            // --install without msgfmt
+            const installRes = await execCommand([
+                '/usr/bin/env',
+                `PATH=${restrictedBin}`,
+                `DIST_DIR=${tmpDist}`,
+                `NOMON_INSTALL_DIR=${tmpInstall}`,
+                `NOMON_LOCALE_DIR=${tmpLocale}`,
+                buildScript,
+                '--install',
+                'salah',
+            ]);
+            assertEqual(installRes.ok, true, `build.sh --install should succeed without msgfmt: ${installRes.stderr}`);
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([tmpInstall, 'salah@nomon.local', 'metadata.json'])).query_exists(null),
+                true,
+                'Extension must be installed when msgfmt is missing'
+            );
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([tmpInstall, 'salah@nomon.local', 'po'])).query_exists(null),
+                false,
+                'Raw po/ directory must not be installed when msgfmt is missing'
+            );
+        } finally {
+            removeDirRecursive(tmpRoot);
+        }
+    });
+
+    test('build.sh --pack and --strict-i18n fail with exit code 1 when msgfmt is missing', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-i18n-strict-XXXXXX');
+        const tmpDist = GLib.build_filenamev([tmpRoot, 'dist']);
+        try {
+            const restrictedBin = createRestrictedPathWithoutMsgfmt(tmpRoot);
+            const buildScript = GLib.build_filenamev([ROOT_DIR, 'scripts', 'build.sh']);
+
+            const packRes = await execCommand([
+                '/usr/bin/env',
+                `PATH=${restrictedBin}`,
+                `DIST_DIR=${tmpDist}`,
+                buildScript,
+                '--pack',
+                'salah',
+            ]);
+            assertEqual(packRes.ok, false, 'build.sh --pack must fail when msgfmt is missing');
+            assert(
+                packRes.stderr.includes('msgfmt'),
+                `Expected msgfmt error in --pack stderr, got:\n${packRes.stderr}`
+            );
+
+            const strictRes = await execCommand([
+                '/usr/bin/env',
+                `PATH=${restrictedBin}`,
+                `DIST_DIR=${tmpDist}`,
+                buildScript,
+                '--build',
+                '--strict-i18n',
+                'salah',
+            ]);
+            assertEqual(strictRes.ok, false, 'build.sh --build --strict-i18n must fail when msgfmt is missing');
+            assert(
+                strictRes.stderr.includes('msgfmt'),
+                `Expected msgfmt error in --strict-i18n stderr, got:\n${strictRes.stderr}`
+            );
+        } finally {
+            removeDirRecursive(tmpRoot);
+        }
+    });
+
+    test('standalone build.sh fallback works without common.sh and still fails on config errors when msgfmt is missing', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-i18n-standalone-XXXXXX');
+        try {
+            const restrictedBin = createRestrictedPathWithoutMsgfmt(tmpRoot);
+            const buildSrc = await readTextFile('scripts/build.sh');
+            const tmpBuild = GLib.build_filenamev([tmpRoot, 'scripts', 'build.sh']);
+            writeTextSync(tmpBuild, buildSrc);
+            await execCommand(['chmod', '+x', tmpBuild]);
+
+            const tmpDist = GLib.build_filenamev([tmpRoot, 'dist']);
+
+            // 1. Valid extension with po/fr.po succeeds without common.sh or msgfmt
+            writeTextSync(
+                GLib.build_filenamev([tmpRoot, 'extensions', 'demo', 'metadata.json']),
+                JSON.stringify({
+                    uuid: 'demo@nomon.local',
+                    name: 'Demo',
+                    description: 'Demo extension',
+                    'shell-version': ['50', '51'],
+                    'gettext-domain': 'nomon-demo',
+                }, null, 2) + '\n'
+            );
+            writeTextSync(
+                GLib.build_filenamev([tmpRoot, 'extensions', 'demo', 'po', 'fr.po']),
+                'msgid ""\nmsgstr ""\n"Content-Type: text/plain; charset=UTF-8\\n"\n'
+            );
+
+            const okRes = await execCommand([
+                '/usr/bin/env',
+                `PATH=${restrictedBin}`,
+                `DIST_DIR=${tmpDist}`,
+                tmpBuild,
+                '--build',
+                'demo',
+            ]);
+            assertEqual(okRes.ok, true, `Standalone build.sh should succeed without msgfmt: ${okRes.stderr}`);
+            assert(okRes.stderr.includes('msgfmt not found'), `Expected msgfmt warning, got:\n${okRes.stderr}`);
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([tmpDist, 'demo@nomon.local', 'po'])).query_exists(null),
+                false,
+                'Standalone build.sh must strip raw po/ even when msgfmt is missing'
+            );
+
+            // 2. Missing gettext-domain still fails even when msgfmt is missing
+            writeTextSync(
+                GLib.build_filenamev([tmpRoot, 'extensions', 'demo', 'metadata.json']),
+                JSON.stringify({
+                    uuid: 'demo@nomon.local',
+                    name: 'Demo',
+                    description: 'Demo extension',
+                    'shell-version': ['50', '51'],
+                }, null, 2) + '\n'
+            );
+            const missingDomainRes = await execCommand([
+                '/usr/bin/env',
+                `PATH=${restrictedBin}`,
+                `DIST_DIR=${tmpDist}`,
+                tmpBuild,
+                '--build',
+                'demo',
+            ]);
+            assertEqual(missingDomainRes.ok, false, 'Missing gettext-domain must still fail when msgfmt is missing');
+            assert(
+                missingDomainRes.stderr.includes('gettext-domain'),
+                `Expected gettext-domain error, got:\n${missingDomainRes.stderr}`
+            );
+
+            // 3. Invalid .po filename still fails even when msgfmt is missing
+            writeTextSync(
+                GLib.build_filenamev([tmpRoot, 'extensions', 'demo', 'metadata.json']),
+                JSON.stringify({
+                    uuid: 'demo@nomon.local',
+                    name: 'Demo',
+                    description: 'Demo extension',
+                    'shell-version': ['50', '51'],
+                    'gettext-domain': 'nomon-demo',
+                }, null, 2) + '\n'
+            );
+            writeTextSync(
+                GLib.build_filenamev([tmpRoot, 'extensions', 'demo', 'po', 'bad locale!.po']),
+                'msgid ""\nmsgstr ""\n'
+            );
+            const badPoRes = await execCommand([
+                '/usr/bin/env',
+                `PATH=${restrictedBin}`,
+                `DIST_DIR=${tmpDist}`,
+                tmpBuild,
+                '--build',
+                'demo',
+            ]);
+            assertEqual(badPoRes.ok, false, 'Invalid .po filename must still fail when msgfmt is missing');
+            assert(
+                badPoRes.stderr.includes('invalid locale filename'),
+                `Expected invalid locale filename error, got:\n${badPoRes.stderr}`
+            );
+        } finally {
+            removeDirRecursive(tmpRoot);
+        }
+    });
+
+    test('scripts/update.sh --no-pull compiles and installs tool locales into isolated directories and handles missing msgfmt', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-i18n-update-XXXXXX');
+        const tmpDist = GLib.build_filenamev([tmpRoot, 'dist']);
+        const tmpInstall = GLib.build_filenamev([tmpRoot, 'extensions']);
+        const tmpLocale = GLib.build_filenamev([tmpRoot, 'locale']);
+        try {
+            GLib.mkdir_with_parents(GLib.build_filenamev([tmpInstall, 'salah@nomon.local']), 0o755);
+            const updateScript = GLib.build_filenamev([ROOT_DIR, 'scripts', 'update.sh']);
+
+            // With msgfmt available: compiles and installs nomon-manager.mo and nomon-focus.mo
+            const updateRes = await execCommand([
+                '/usr/bin/env',
+                `DIST_DIR=${tmpDist}`,
+                `NOMON_INSTALL_DIR=${tmpInstall}`,
+                `NOMON_LOCALE_DIR=${tmpLocale}`,
+                updateScript,
+                '--no-pull',
+            ]);
+            assertEqual(updateRes.ok, true, `scripts/update.sh --no-pull failed: ${updateRes.stderr}`);
+
+            for (const domain of ['nomon-manager', 'nomon-focus']) {
+                const distMo = Gio.File.new_for_path(
+                    GLib.build_filenamev([tmpDist, 'locale', 'fr', 'LC_MESSAGES', `${domain}.mo`])
+                );
+                const installedMo = Gio.File.new_for_path(
+                    GLib.build_filenamev([tmpLocale, 'fr', 'LC_MESSAGES', `${domain}.mo`])
+                );
+                assertEqual(distMo.query_exists(null), true, `Expected compiled ${domain}.mo in DIST_DIR`);
+                assertEqual(installedMo.query_exists(null), true, `Expected installed ${domain}.mo in NOMON_LOCALE_DIR`);
+                assert(
+                    installedMo.query_info('standard::size', Gio.FileQueryInfoFlags.NONE, null).get_size() > 0,
+                    `Installed ${domain}.mo must be non-empty`
+                );
+            }
+
+            // Without msgfmt: update.sh --no-pull succeeds with a single warning
+            const restrictedBin = createRestrictedPathWithoutMsgfmt(tmpRoot);
+            const tmpDistNoMsgfmt = GLib.build_filenamev([tmpRoot, 'dist-no-msgfmt']);
+            const tmpLocaleNoMsgfmt = GLib.build_filenamev([tmpRoot, 'locale-no-msgfmt']);
+            const noMsgfmtRes = await execCommand([
+                '/usr/bin/env',
+                `PATH=${restrictedBin}`,
+                `DIST_DIR=${tmpDistNoMsgfmt}`,
+                `NOMON_INSTALL_DIR=${tmpInstall}`,
+                `NOMON_LOCALE_DIR=${tmpLocaleNoMsgfmt}`,
+                updateScript,
+                '--no-pull',
+            ]);
+            assertEqual(
+                noMsgfmtRes.ok,
+                true,
+                `scripts/update.sh --no-pull should succeed without msgfmt: ${noMsgfmtRes.stderr}`
+            );
+            const warnLines = noMsgfmtRes.stderr.split('\n').filter(line => line.includes('msgfmt not found'));
+            assertEqual(
+                warnLines.length,
+                1,
+                `Expected exactly 1 msgfmt warning from update.sh, got ${warnLines.length}:\n${noMsgfmtRes.stderr}`
+            );
+        } finally {
+            removeDirRecursive(tmpRoot);
+        }
+    });
+});
