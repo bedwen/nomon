@@ -218,6 +218,7 @@ export class ClipPaletteView {
         this._activeTab = 'all';
         this._incognito = false;
         this._autoPaste = false;
+        this._autoPasteAvailable = true;
         this._clearArmed = false;
         this._clearArmTimerId = 0;
         this._searchDebounceId = 0;
@@ -767,6 +768,7 @@ export class ClipPaletteView {
         this._footerHint.set_text(formatContextualFooterHint({
             mode,
             autoPaste: this._autoPaste,
+            autoPasteAvailable: this._autoPasteAvailable,
             editable,
         }));
     }
@@ -1313,7 +1315,12 @@ export class ClipPaletteView {
         }
     }
 
-    open(workArea, {incognito = false, autoPaste = false, shelfBridgeAvailable = false} = {}) {
+    open(workArea, {
+        incognito = false,
+        autoPaste = false,
+        autoPasteAvailable = true,
+        shelfBridgeAvailable = false,
+    } = {}) {
         this._lastWorkArea = workArea;
         this._selectedIndex = 0;
         this._lastRenderContext = null;
@@ -1328,7 +1335,7 @@ export class ClipPaletteView {
             this._suppressSearchSignal = false;
         }
         this.setIncognito(incognito);
-        this.setAutoPasteLabel(autoPaste);
+        this.setAutoPasteLabel(autoPaste, autoPasteAvailable);
         this.setShelfBridgeAvailable(shelfBridgeAvailable);
 
         this._visible = true;
@@ -1387,8 +1394,9 @@ export class ClipPaletteView {
         this._syncDetailPanelBudget();
     }
 
-    setAutoPasteLabel(autoPaste) {
+    setAutoPasteLabel(autoPaste, autoPasteAvailable = true) {
         this._autoPaste = Boolean(autoPaste);
+        this._autoPasteAvailable = Boolean(autoPasteAvailable);
         this._syncFooterHint();
     }
 

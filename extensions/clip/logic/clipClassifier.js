@@ -566,3 +566,45 @@ export function formatNomonFileHandoffNotice(reason) {
         return 'Could not open this item in Nomon File.';
     }
 }
+
+/**
+ * Formats a structured Nomon Shelf handoff reason into a concise, actionable,
+ * plain-language user notification message without raw D-Bus errors.
+ *
+ * @param {string|null|undefined} reason
+ * @returns {string}
+ */
+export function formatShelfHandoffNotice(reason) {
+    switch (reason) {
+    case 'shelf-unavailable':
+        return 'Nomon Shelf is not available. Enable the Nomon Shelf extension to stage clipboard items.';
+    case 'disabled':
+        return 'Sending items to Nomon Shelf is disabled in Nomon Clip preferences.';
+    case 'image-missing':
+        return 'The clipboard image file could not be found.';
+    case 'empty-image':
+        return 'The clipboard image is empty and could not be sent to Nomon Shelf.';
+    case 'image-read-failed':
+        return 'Could not read the clipboard image to send to Nomon Shelf.';
+    case 'no-files':
+        return 'This clipboard entry does not contain any files to send to Nomon Shelf.';
+    case 'empty-text':
+        return 'This clipboard entry has no text to send to Nomon Shelf.';
+    case 'invalid-reply':
+        return 'Received an unexpected response from Nomon Shelf.';
+    case 'full':
+        return 'Nomon Shelf is full. Remove an item or clear a slot before sending more.';
+    case 'image-too-large':
+        return 'This image is too large for Nomon Shelf.';
+    case 'text-too-large':
+        return 'This text entry is too large for Nomon Shelf.';
+    case 'cache-limit-exceeded':
+        return 'Nomon Shelf image storage is full. Clear staged images before sending more.';
+    case 'rate-limited':
+        return 'Too many items sent to Nomon Shelf. Please wait a moment and try again.';
+    case 'invalid-item':
+        return 'This clipboard entry cannot be sent to Nomon Shelf.';
+    default:
+        return 'Could not send this item to Nomon Shelf.';
+    }
+}

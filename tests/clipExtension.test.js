@@ -30,6 +30,7 @@ import {
     formatFullPreviewText,
     formatGnomeCopiedFilesPayload,
     formatPreviewText,
+    formatShelfHandoffNotice,
     isValidLocalFileUri,
     parseColorLiteral,
     preparePasteText,
@@ -114,6 +115,7 @@ import {
     VirtualPasteController,
     buildPasteKeySequence,
     formatAutoPasteStatus,
+    formatVirtualPasteErrorNotice,
     isNonQwertyLatinLayout,
     normalizeVirtualPasteError,
 } from '../extensions/clip/logic/virtualPaste.js';
@@ -994,6 +996,108 @@ describe('Nomon Clip - virtualPaste (evdev keycodes, lifecycle cleanup, error su
         assert(longErr.length <= 200 && longErr.endsWith('…'));
     });
 
+    test('formatVirtualPasteErrorNotice and VirtualPasteController onError deduplicate and reset on recovery', () => {
+        const defaultNotice = formatVirtualPasteErrorNotice('');
+        assert(defaultNotice.includes('copied to the clipboard'), 'default notice must mention clipboard copy');
+        assert(defaultNotice.includes('Ctrl+V'), 'default notice must mention Ctrl+V');
+
+        const errNotice = formatVirtualPasteErrorNotice(new Error('Seat disconnected'));
+        assert(errNotice.includes('Seat disconnected.'), 'error notice must include normalized error detail');
+        assert(errNotice.includes('Ctrl+V'), 'error notice must instruct Ctrl+V fallback');
+
+        const tracker = createManualTracker();
+        const settings = createFakeSettings();
+        const errors = [];
+        let mode = 'throw-create';
+        let allowTimer = true;
+
+        const wrappedTracker = {
+            get disposed() {
+                return tracker.disposed;
+            },
+            addCleanup: fn => tracker.addCleanup(fn),
+            removeSource: id => tracker.removeSource(id),
+            timeout: (delayMs, fn) => (allowTimer ? tracker.timeout(delayMs, fn) : 0),
+        };
+
+        const controller = new VirtualPasteController({
+            tracker: wrappedTracker,
+            settings,
+            getSeat: () => ({
+                create_virtual_device: () => {
+                    if (mode === 'throw-create')
+                        throw new Error('Wayland virtual keyboard denied');
+                    if (mode === 'throw-notify')
+                        return createMockDevice({throwOnKey: new Error('Seat disconnected')});
+                    return createMockDevice();
+                },
+            }),
+            getMonotonicTimeUs: () => 50000,
+            getFocusWmClass: () => 'firefox',
+            isObjectDisposed: obj => Boolean(obj?.disposed),
+            keyDeviceType: 1,
+            keyStates: KEY_STATES,
+            isTerminalWmClass,
+            onError: msg => errors.push(msg),
+        });
+
+        // 1. Initial checkAvailability failure notifies once; identical repeat is deduplicated
+        assertEqual(controller.checkAvailability(), false);
+        assertEqual(controller.checkAvailability(), false);
+        assertEqual(errors.length, 1);
+        assertEqual(errors[0], 'Wayland virtual keyboard denied');
+
+        // 2. Repeated notify_key failure notifies once even though device creation succeeds each time
+        mode = 'throw-notify';
+        controller.schedulePaste();
+        tracker.flushTimers();
+        controller.schedulePaste();
+        tracker.flushTimers();
+        assertEqual(errors.length, 2);
+        assertEqual(errors[1], 'Seat disconnected');
+
+        // 3. Recovery via successful paste clears deduplication state
+        mode = 'ok';
+        assertEqual(controller.schedulePaste(), true);
+        tracker.flushTimers();
+        assertEqual(controller.isAvailable, true);
+        assertEqual(controller.lastError, null);
+        assertEqual(settings.get_string(AUTO_PASTE_STATUS_KEY), '');
+
+        // 4. Same error after recovery surfaces a fresh notification
+        mode = 'throw-notify';
+        controller.releaseDevice();
+        controller.schedulePaste();
+        tracker.flushTimers();
+        assertEqual(errors.length, 3);
+        assertEqual(errors[2], 'Seat disconnected');
+
+        // 5. resetNotificationState() allows the same error to notify again (e.g. auto-paste toggle)
+        controller.resetNotificationState();
+        controller.schedulePaste();
+        tracker.flushTimers();
+        assertEqual(errors.length, 4);
+        assertEqual(errors[3], 'Seat disconnected');
+
+        // 6. Synchronous schedulePaste failure when timer cannot be scheduled notifies via onError
+        allowTimer = false;
+        assertEqual(controller.schedulePaste(), false);
+        assertEqual(errors.length, 5);
+        assertEqual(errors[4], 'Failed to schedule virtual paste.');
+
+        // 7. Recovery via checkAvailability also clears deduplication state
+        allowTimer = true;
+        mode = 'ok';
+        assertEqual(controller.checkAvailability(), true);
+        mode = 'throw-create';
+        controller.releaseDevice();
+        assertEqual(controller.checkAvailability(), false);
+        assertEqual(errors.length, 6);
+        assertEqual(errors[5], 'Wayland virtual keyboard denied');
+
+        tracker.dispose();
+    });
+
     test('virtualPasteService, extension, prefs, and schema satisfy evdev, cleanup, and prefs status contracts', async () => {
         const [serviceSrc, extSrc, prefsSrc, schemaSrc] = await Promise.all([
             readTextFile('extensions/clip/services/virtualPasteService.js'),
@@ -1016,7 +1120,7 @@ describe('Nomon Clip - virtualPaste (evdev keycodes, lifecycle cleanup, error su
         assert(serviceSrc.includes('console.warn'), 'virtualPasteService must log warnings via console.warn');
 
         assert(
-            extSrc.includes('new VirtualPasteService(this._tracker, this._settings)'),
+            extSrc.includes('new VirtualPasteService(this._tracker, this._settings'),
             'extension.js must pass settings to VirtualPasteService'
         );
         assert(
@@ -3947,5 +4051,95 @@ describe('Nomon Clip - Layout-Aware Virtual Paste & Multi-MIME Images', () => {
         assertEqual(setContentCalls[3].mime, 'image/png');
 
         tracker.dispose();
+    });
+
+    test('formatSelectFooterHint and formatContextualFooterHint reflect autoPasteAvailable fallback', () => {
+        assertEqual(formatSelectFooterHint(true, true), 'Enter Paste · Shift Copy');
+        assertEqual(formatSelectFooterHint(true, false), 'Enter Copy · Auto-paste unavailable');
+        assertEqual(formatSelectFooterHint(false, false), 'Enter Copy · Shift Paste');
+
+        assertEqual(
+            formatContextualFooterHint({mode: 'list', autoPaste: true, autoPasteAvailable: false}),
+            'Enter Copy · Auto-paste unavailable · Ctrl+Space Preview · F2 Edit · Esc Close'
+        );
+        assertEqual(
+            formatContextualFooterHint({mode: 'list', autoPaste: true, autoPasteAvailable: true}),
+            'Enter Paste · Shift Copy · Ctrl+Space Preview · F2 Edit · Esc Close'
+        );
+        assertEqual(
+            formatContextualFooterHint({mode: 'preview', autoPaste: true, autoPasteAvailable: false, editable: true}),
+            'Ctrl+Space Close · F2 Edit · Esc Back'
+        );
+        assertEqual(
+            formatContextualFooterHint({mode: 'edit', autoPaste: true, autoPasteAvailable: false}),
+            'Ctrl+Enter Save · Esc Cancel'
+        );
+    });
+
+    test('formatShelfHandoffNotice maps all structured Shelf failure reasons and unknown fallback', () => {
+        const expectedReasons = [
+            'shelf-unavailable',
+            'disabled',
+            'image-missing',
+            'empty-image',
+            'image-read-failed',
+            'no-files',
+            'empty-text',
+            'invalid-reply',
+            'full',
+            'image-too-large',
+            'text-too-large',
+            'cache-limit-exceeded',
+            'rate-limited',
+            'invalid-item',
+        ];
+
+        const fallback = formatShelfHandoffNotice('some-unknown-reason');
+        assertEqual(fallback, 'Could not send this item to Nomon Shelf.');
+        assertEqual(formatShelfHandoffNotice(null), fallback);
+        assertEqual(formatShelfHandoffNotice(undefined), fallback);
+        assertEqual(formatShelfHandoffNotice(''), fallback);
+
+        const seenMessages = new Set();
+        for (const reason of expectedReasons) {
+            const notice = formatShelfHandoffNotice(reason);
+            assert(typeof notice === 'string' && notice.length > 0, `expected non-empty notice for ${reason}`);
+            assert(notice !== fallback, `expected specific notice for ${reason}, got generic fallback`);
+            assert(!seenMessages.has(notice), `expected distinct notice for ${reason}`);
+            seenMessages.add(notice);
+        }
+    });
+
+    test('extension, clipController, clipPaletteView, and virtualPasteService wire error feedback contracts', async () => {
+        const [extSrc, ctrlSrc, viewSrc, serviceSrc] = await Promise.all([
+            readTextFile('extensions/clip/extension.js'),
+            readTextFile('extensions/clip/ui/clipController.js'),
+            readTextFile('extensions/clip/ui/clipPaletteView.js'),
+            readTextFile('extensions/clip/services/virtualPasteService.js'),
+        ]);
+
+        assert(
+            extSrc.includes('formatVirtualPasteErrorNotice(') &&
+            extSrc.includes('formatShelfHandoffNotice(') &&
+            extSrc.includes('isAutoPasteAvailable') &&
+            extSrc.includes('changed::${AUTO_PASTE_STATUS_KEY}') &&
+            extSrc.includes("res?.reason !== 'disposed'"),
+            'extension.js must wire virtual paste notices, auto-paste-status footer sync, and Shelf handoff notices'
+        );
+        assert(
+            ctrlSrc.includes('autoPasteAvailable:') &&
+            ctrlSrc.includes('setAutoPasteState('),
+            'clipController.js must forward autoPasteAvailable and expose setAutoPasteState()'
+        );
+        assert(
+            viewSrc.includes('this._autoPasteAvailable') &&
+            viewSrc.includes('autoPasteAvailable: this._autoPasteAvailable'),
+            'clipPaletteView.js must track autoPasteAvailable and pass it to formatContextualFooterHint()'
+        );
+        assert(
+            serviceSrc.includes('onError') &&
+            serviceSrc.includes('resetNotificationState()'),
+            'virtualPasteService.js must forward onError and expose resetNotificationState()'
+        );
     });
 });

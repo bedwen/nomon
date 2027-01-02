@@ -29,6 +29,7 @@ export class ClipController {
      * @param {() => Array<object>} deps.getItems
      * @param {() => boolean} deps.isIncognito
      * @param {() => boolean} deps.isAutoPasteEnabled
+     * @param {() => boolean} [deps.isAutoPasteAvailable]
      * @param {() => number} [deps.getMaxTextBytes]
      * @param {(item: object, options?: {autoPaste?: boolean, invertAutoPaste?: boolean}) => Promise<void>} deps.onSelectItem
      * @param {(text: string) => Promise<boolean>} [deps.onCopyText]
@@ -193,10 +194,17 @@ export class ClipController {
         this._view.open(this._getActiveWorkArea(), {
             incognito: this._deps.isIncognito(),
             autoPaste: this._deps.isAutoPasteEnabled(),
+            autoPasteAvailable: typeof this._deps.isAutoPasteAvailable === 'function'
+                ? Boolean(this._deps.isAutoPasteAvailable())
+                : true,
             shelfBridgeAvailable: Boolean(this._deps.isShelfBridgeAvailable?.()),
         });
         this.refresh();
         this._modal.acquire();
+    }
+
+    setAutoPasteState(autoPaste, autoPasteAvailable = true) {
+        this._view?.setAutoPasteLabel?.(autoPaste, autoPasteAvailable);
     }
 
     setShelfBridgeAvailable(available) {

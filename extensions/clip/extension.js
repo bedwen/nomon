@@ -12,7 +12,10 @@ import {createDbusProxy, dbusCall} from './lib/shared/async.js';
 import {DbusCompanionBridge} from './lib/shared/dbusCompanionBridge.js';
 import {ResourceTracker} from './lib/shared/lifecycle.js';
 import {ShellThemeService} from './lib/shared/shellThemeService.js';
-import {formatNomonFileHandoffNotice} from './logic/clipClassifier.js';
+import {
+    formatNomonFileHandoffNotice,
+    formatShelfHandoffNotice,
+} from './logic/clipClassifier.js';
 import {
     addClipItem,
     clearUnpinnedItems,
@@ -22,6 +25,10 @@ import {
     updateClipItemText,
 } from './logic/clipStore.js';
 import {resolveSelectBehavior} from './logic/textTransformLogic.js';
+import {
+    AUTO_PASTE_STATUS_KEY,
+    formatVirtualPasteErrorNotice,
+} from './logic/virtualPaste.js';
 import {ClipDbusService} from './services/clipDbusService.js';
 import {ClipKeybindingService} from './services/clipKeybindingService.js';
 import {
@@ -44,14 +51,44 @@ export default class NomonClipExtension extends Extension {
         this._items = [];
 
         const storage = new ClipStorageService();
-        const virtualPaste = new VirtualPasteService(this._tracker, this._settings);
+        const virtualPaste = new VirtualPasteService(this._tracker, this._settings, {
+            onError: message => {
+                if (!this._tracker?.disposed)
+                    Main.notify('Nomon Clip', formatVirtualPasteErrorNotice(message));
+            },
+        });
         this._virtualPaste = virtualPaste;
 
+        const isAutoPasteAvailable = () => {
+            if (!this._virtualPaste?.isAvailable)
+                return false;
+            try {
+                const status = this._settings?.get_string?.(AUTO_PASTE_STATUS_KEY) ?? '';
+                return status.trim().length === 0;
+            } catch {
+                return Boolean(this._virtualPaste?.isAvailable);
+            }
+        };
+
+        const syncAutoPasteState = () => {
+            this._controller?.setAutoPasteState(
+                this._settings.get_boolean('auto-paste'),
+                isAutoPasteAvailable()
+            );
+        };
+
         this._tracker.connect(this._settings, 'changed::auto-paste', () => {
-            if (this._settings.get_boolean('auto-paste'))
+            const enabled = this._settings.get_boolean('auto-paste');
+            this._virtualPaste?.resetNotificationState();
+            if (enabled)
                 this._virtualPaste?.checkAvailability();
             else
                 this._virtualPaste?.releaseDevice();
+            syncAutoPasteState();
+        });
+
+        this._tracker.connect(this._settings, `changed::${AUTO_PASTE_STATUS_KEY}`, () => {
+            syncAutoPasteState();
         });
 
         const storageCancellable = this._tracker.createCancellable();
@@ -114,6 +151,7 @@ export default class NomonClipExtension extends Extension {
             getItems: () => this._items,
             isIncognito: () => this._settings.get_boolean('incognito-mode'),
             isAutoPasteEnabled: () => this._settings.get_boolean('auto-paste'),
+            isAutoPasteAvailable,
             getMaxTextBytes: () => this._settings.get_int('max-text-bytes'),
             onSelectItem: async (item, options = {}) => {
                 const stripTrailingNewline = this._settings.get_boolean('strip-trailing-newline');
@@ -166,8 +204,8 @@ export default class NomonClipExtension extends Extension {
                 const res = await shelfBridgeService?.sendItem(item, storageCancellable);
                 if (res?.ok)
                     Main.notify('Nomon Clip', 'Sent item to Nomon Shelf.');
-                else if (res?.reason === 'shelf-unavailable')
-                    Main.notify('Nomon Clip', 'Nomon Shelf is not available.');
+                else if (res?.reason !== 'disposed')
+                    Main.notify('Nomon Clip', formatShelfHandoffNotice(res?.reason));
             },
             resolveImagePath: imageFile => storage.getImagePath(imageFile),
             resolveThumbPath: imageFile => storage.getThumbPath(imageFile),

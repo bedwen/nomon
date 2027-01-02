@@ -196,6 +196,20 @@ export function formatAutoPasteStatus(statusMessage) {
 }
 
 /**
+ * Formats a virtual paste failure into a concise user-facing notification
+ * explaining that the item was copied to the clipboard and can be pasted
+ * manually with Ctrl+V.
+ *
+ * @param {unknown} [errorMessage]
+ * @returns {string}
+ */
+export function formatVirtualPasteErrorNotice(errorMessage) {
+    const detail = normalizeVirtualPasteError(errorMessage);
+    const suffix = /[.!?…]$/.test(detail) ? detail : `${detail}.`;
+    return `Auto-paste unavailable: ${suffix} The item was copied to the clipboard — press Ctrl+V to paste.`;
+}
+
+/**
  * Dependency-injected virtual paste controller managing device creation,
  * evdev key injection, error persistence, and deterministic disposal.
  */
@@ -214,6 +228,7 @@ export class VirtualPasteController {
      * @param {{PRESSED: number, RELEASED: number}} deps.keyStates Clutter.KeyState enum
      * @param {(wmClass: string) => boolean} deps.isTerminalWmClass Terminal classifier
      * @param {(message: string) => void} [deps.logWarning] Diagnostic warning logger
+     * @param {(message: string) => void} [deps.onError] Deduplicated user-facing error callback
      * @param {number} [deps.pasteDelayMs] Delay before injecting paste chord
      */
     constructor(deps) {
@@ -233,11 +248,13 @@ export class VirtualPasteController {
         this._keyStates = deps.keyStates;
         this._isTerminalWmClass = deps.isTerminalWmClass;
         this._logWarning = deps.logWarning ?? (() => {});
+        this._onError = typeof deps.onError === 'function' ? deps.onError : null;
         this._pasteDelayMs = deps.pasteDelayMs ?? PASTE_DELAY_MS;
 
         this._keyboard = null;
         this._pendingTimerId = 0;
         this._lastError = null;
+        this._lastNotifiedError = null;
         this._disposed = false;
 
         this._tracker.addCleanup(() => this.dispose());
@@ -278,11 +295,29 @@ export class VirtualPasteController {
         this._lastError = normalized;
         this._logWarning(`[Nomon Clip] Virtual paste unavailable: ${normalized}`);
         this._persistStatus(normalized);
+        if (this._onError && this._lastNotifiedError !== normalized) {
+            this._lastNotifiedError = normalized;
+            try {
+                this._onError(normalized);
+            } catch {
+                // Keep paste lifecycle resilient if notification callback throws
+            }
+        }
     }
 
-    _clearError() {
+    _clearError({resetNotification = false} = {}) {
         this._lastError = null;
+        if (resetNotification)
+            this._lastNotifiedError = null;
         this._persistStatus('');
+    }
+
+    /**
+     * Resets per-session error notification deduplication so a subsequent
+     * failure with the same message will surface a fresh notification.
+     */
+    resetNotificationState() {
+        this._lastNotifiedError = null;
     }
 
     _clearPendingTimer() {
@@ -338,7 +373,10 @@ export class VirtualPasteController {
      * @returns {boolean}
      */
     checkAvailability() {
-        return this._ensureDevice() !== null;
+        const available = this._ensureDevice() !== null;
+        if (available)
+            this._lastNotifiedError = null;
+        return available;
     }
 
     /**
@@ -388,7 +426,7 @@ export class VirtualPasteController {
                     else
                         device.notify_key(event.timeUs, event.keycode, state);
                 }
-                this._clearError();
+                this._clearError({resetNotification: true});
             } catch (err) {
                 this.releaseDevice();
                 this._recordError(normalizeVirtualPasteError(err, 'Failed to inject virtual paste key events.'));
@@ -397,7 +435,12 @@ export class VirtualPasteController {
             return false;
         });
 
-        return this._pendingTimerId !== 0;
+        if (this._pendingTimerId === 0) {
+            this._recordError('Failed to schedule virtual paste.');
+            return false;
+        }
+
+        return true;
     }
 
     /**

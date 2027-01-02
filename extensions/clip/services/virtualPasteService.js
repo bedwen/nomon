@@ -20,8 +20,9 @@ export class VirtualPasteService {
     /**
      * @param {import('../lib/shared/lifecycle.js').ResourceTracker} tracker
      * @param {import('gi://Gio').Settings|null} [settings]
+     * @param {{onError?: ((message: string) => void)|null}} [options]
      */
-    constructor(tracker, settings = null) {
+    constructor(tracker, settings = null, {onError = null} = {}) {
         this._controller = new VirtualPasteController({
             tracker,
             settings,
@@ -35,6 +36,7 @@ export class VirtualPasteService {
             keyStates: Clutter.KeyState,
             isTerminalWmClass,
             logWarning: message => console.warn(message),
+            onError,
             pasteDelayMs: PASTE_DELAY_MS,
         });
     }
@@ -64,6 +66,14 @@ export class VirtualPasteService {
      */
     schedulePaste() {
         return this._controller.schedulePaste();
+    }
+
+    /**
+     * Resets error notification deduplication state so a subsequent failure
+     * triggers a fresh user notification.
+     */
+    resetNotificationState() {
+        this._controller.resetNotificationState();
     }
 
     /**
