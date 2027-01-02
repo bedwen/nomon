@@ -1265,7 +1265,7 @@ export class NomonFocusWindow {
         }
         this._exportBtn = new Gtk.Button({
             label: 'Export History…',
-            tooltip_text: 'Export session history as CSV or JSON',
+            tooltip_text: 'Export session history to a local file',
             css_classes: ['nomon-focus-export-btn'],
         });
         this._exportBtn.update_property(

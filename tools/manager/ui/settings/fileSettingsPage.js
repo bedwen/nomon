@@ -566,12 +566,12 @@ export function buildFileSettingsPage({extension, settings, tracker, callbacks =
     // 3. Limits & Updates
     const limitsGroup = new Adw.PreferencesGroup({
         title: 'Limits &amp; Updates',
-        description: 'Safety limits for local CLI tools and offline security update notices.',
+        description: 'Safety limits for local file helper utilities and offline security update notices.',
     });
 
     const timeoutRow = new Adw.SpinRow({
         title: 'Command Timeout (Seconds)',
-        subtitle: 'Terminate local CLI operations that run longer than this limit.',
+        subtitle: 'Stop file helper operations that run longer than this limit.',
         digits: 0,
         adjustment: new Gtk.Adjustment({
             lower: 10,
@@ -602,8 +602,8 @@ export function buildFileSettingsPage({extension, settings, tracker, callbacks =
     limitsGroup.add(maxFileSizeRow);
 
     const notifyUpdatesRow = new Adw.SwitchRow({
-        title: 'Notify on CLI Tool Security Updates',
-        subtitle: 'Check the local system package cache offline for CLI tool security updates.',
+        title: 'Notify on Helper Tool Security Updates',
+        subtitle: 'Check your local system package cache offline for helper tool security updates.',
         use_markup: false,
     });
     bindSwitchRow(tracker, notifyUpdatesRow, settings, 'notify-tool-updates');
@@ -619,7 +619,7 @@ export function buildFileSettingsPage({extension, settings, tracker, callbacks =
 
     const nautilusRow = new Adw.SwitchRow({
         title: 'Enable Files Context Menu Script',
-        subtitle: 'Install the local Files script to send selected items over D-Bus.',
+        subtitle: 'Install the local file manager menu script to send selected items to Nomon File.',
         use_markup: false,
     });
     let initialized = false;

@@ -977,7 +977,7 @@ export class NomonManagerWindow {
         });
     }
 
-    showWaylandRestartBanner(message = 'Changes installed — log out and back in to reload on Wayland.') {
+    showWaylandRestartBanner(message = 'Changes installed — log out and back in to reload your desktop session.') {
         if (!this._waylandBanner)
             return;
         this._waylandBanner.title = message;
@@ -1530,7 +1530,7 @@ export class NomonManagerWindow {
         toolbarView.add_top_bar(this._globalDisabledBanner);
 
         this._waylandBanner = new Adw.Banner({
-            title: 'Changes installed — log out and back in to reload on Wayland.',
+            title: 'Changes installed — log out and back in to reload your desktop session.',
             button_label: 'Log Out',
             revealed: false,
         });
@@ -2400,7 +2400,7 @@ export class NomonManagerWindow {
                 return;
             this._emptyDetailPage.description = this._shellConnected
                 ? 'Install a @nomon.local extension or run "make new NAME=sample" to scaffold one.'
-                : 'GNOME Shell D-Bus is unavailable and no local repository extensions were found.';
+                : 'Desktop connection is unavailable and no local repository extensions were found.';
             this._detailStack.set_visible_child_name('empty');
             return;
         }

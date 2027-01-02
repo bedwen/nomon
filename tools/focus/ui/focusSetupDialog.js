@@ -100,8 +100,8 @@ export class FocusSetupDialog {
         });
 
         this._focusSpin = new Adw.SpinRow({
-            title: 'Focus Duration',
-            subtitle: 'Minutes per focus session.',
+            title: 'Focus Duration (min)',
+            subtitle: 'Length of each focus session.',
             adjustment: new Gtk.Adjustment({
                 lower: 1,
                 upper: 120,
@@ -113,8 +113,8 @@ export class FocusSetupDialog {
         durationsGroup.add(this._focusSpin);
 
         this._shortBreakSpin = new Adw.SpinRow({
-            title: 'Short Break',
-            subtitle: 'Minutes per short break.',
+            title: 'Short Break (min)',
+            subtitle: 'Length of each short break.',
             adjustment: new Gtk.Adjustment({
                 lower: 1,
                 upper: 60,
@@ -126,8 +126,8 @@ export class FocusSetupDialog {
         durationsGroup.add(this._shortBreakSpin);
 
         this._longBreakSpin = new Adw.SpinRow({
-            title: 'Long Break',
-            subtitle: 'Minutes per long break.',
+            title: 'Long Break (min)',
+            subtitle: 'Length of each long break.',
             adjustment: new Gtk.Adjustment({
                 lower: 1,
                 upper: 60,

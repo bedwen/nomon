@@ -641,11 +641,11 @@ describe('7. Slimmer Compact Pill & Safe Size Bounds (compact-height + compact-w
 
         // Preferences UI spin rows & Reset to Defaults coverage
         assert(
-            /key:\s*'compact-width'[\s\S]*?title:\s*'Compact Width'[\s\S]*?lower:\s*80[\s\S]*?upper:\s*320[\s\S]*?step:\s*4/.test(prefsSrc),
+            /key:\s*'compact-width'[\s\S]*?title:\s*'Compact Width \(px\)'[\s\S]*?lower:\s*80[\s\S]*?upper:\s*320[\s\S]*?step:\s*4/.test(prefsSrc),
             'islandSettingsPage.js must lower compact-width spin row minimum to 80'
         );
         assert(
-            /key:\s*'compact-height'[\s\S]*?title:\s*'Compact Height'[\s\S]*?lower:\s*26[\s\S]*?upper:\s*44[\s\S]*?step:\s*1[\s\S]*?pageIncrement:\s*4/.test(prefsSrc),
+            /key:\s*'compact-height'[\s\S]*?title:\s*'Compact Height \(px\)'[\s\S]*?lower:\s*26[\s\S]*?upper:\s*44[\s\S]*?step:\s*1[\s\S]*?pageIncrement:\s*4/.test(prefsSrc),
             'islandSettingsPage.js must add compact-height spin row with range 26..44, step 1, pageIncrement 4'
         );
         assert(

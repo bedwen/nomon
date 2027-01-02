@@ -242,8 +242,8 @@ describe('Nomon Manager GSettings-UI Coverage (Focus & Island)', () => {
         assertEqual(profileRow.get_selected(), 2, 'Expected external GSettings change to sync ComboRow');
 
         const spinRows = findWidgets(built.widget, w => w instanceof Adw.SpinRow);
-        const bufferRow = spinRows.find(r => r.title === 'Prayer Buffer (Minutes)');
-        assert(Boolean(bufferRow), 'Expected Prayer Buffer (Minutes) SpinRow');
+        const bufferRow = spinRows.find(r => r.title === 'Prayer Buffer (min)');
+        assert(Boolean(bufferRow), 'Expected Prayer Buffer (min) SpinRow');
         assertEqual(bufferRow.get_value(), 7, 'Expected initial prayer buffer to match GSettings');
         assertEqual(bufferRow.adjustment.lower, 0);
         assertEqual(bufferRow.adjustment.upper, 30);

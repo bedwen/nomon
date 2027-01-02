@@ -149,10 +149,10 @@ export function showOnboardingDialog(
         description: ONBOARDING_STEPS[2].description,
     });
     const reloginRow = new Adw.ActionRow({
-        title: needsRelogin ? 'Log Out and Back In Once' : 'One-Time Wayland Reload Note',
+        title: needsRelogin ? 'Log Out and Back In Once' : 'One-Time Session Reload Note',
         subtitle: needsRelogin
-            ? 'New extensions were installed. Log out and sign back in once so the Wayland session loads them.'
-            : 'When you install or update an extension on Wayland, log out and sign back in once for changes to take effect.',
+            ? 'New extensions were installed. Log out and sign back in once so your desktop session loads them.'
+            : 'When you install or update an extension, log out and sign back in once for changes to take effect.',
         use_markup: false,
     });
     reloginRow.add_prefix(new Gtk.Image({
