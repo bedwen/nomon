@@ -28,6 +28,9 @@ import {
     observeStageScaleFactor,
 } from '../lib/shared/popupModal.js';
 import {
+    computeCommandPaletteLayout,
+} from '../logic/commandPaletteLogic.js';
+import {
     CATEGORY_PREFIX_HINTS,
     getCategoryLabel,
     resolveCommandEmptyState,
@@ -37,11 +40,6 @@ import {
     shouldResetCommandScroll,
 } from '../logic/commandRowReconciler.js';
 
-const PALETTE_BASE_WIDTH = 620;
-const PALETTE_APPROX_HEIGHT = 480;
-const PALETTE_EDGE_PADDING = 16;
-const PALETTE_MAX_SCROLL_HEIGHT = 410;
-const PALETTE_CHROME_RESERVE_HEIGHT = 170;
 const PAGE_NAVIGATION_STEP = 5;
 const APP_ICON_SIZE = 22;
 const APP_ICON_CACHE_LIMIT = 256;
@@ -915,31 +913,27 @@ export class CommandPaletteView {
         if (!this._root || !workArea)
             return;
         const scale = getStageScaleFactor(St, global.stage);
-        const maxWidth = Math.max(280, workArea.width - PALETTE_EDGE_PADDING * 2);
-        const width = Math.min(Math.round(PALETTE_BASE_WIDTH * scale), maxWidth);
-        const maxHeight = Math.max(220, workArea.height - PALETTE_EDGE_PADDING * 2);
-        const height = Math.min(Math.round(PALETTE_APPROX_HEIGHT * scale), maxHeight);
+        const {
+            edgePadding,
+            width,
+            height,
+            maxScrollHeightLogical,
+            idealX,
+            idealY,
+        } = computeCommandPaletteLayout(workArea, {scaleFactor: scale});
 
         this._root.set_width(width);
 
-        if (this._scrollView) {
-            const chromeReserve = Math.round(PALETTE_CHROME_RESERVE_HEIGHT * scale);
-            const maxScrollHeight = Math.max(
-                120,
-                Math.min(Math.round(PALETTE_MAX_SCROLL_HEIGHT * scale), maxHeight - chromeReserve)
-            );
-            this._scrollView.set_style(`max-height: ${maxScrollHeight}px;`);
-        }
+        if (this._scrollView)
+            this._scrollView.set_style(`max-height: ${maxScrollHeightLogical}px;`);
 
-        const idealX = workArea.x + (workArea.width - width) / 2;
-        const idealY = workArea.y + Math.round(workArea.height * 0.16);
         const {x, y} = clampRectToWorkArea({
             x: idealX,
             y: idealY,
             width,
             height,
             workArea,
-            padding: PALETTE_EDGE_PADDING,
+            padding: edgePadding,
         });
         this._root.set_position(x, y);
     }

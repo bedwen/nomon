@@ -24,6 +24,15 @@ import {
     looksLikeMathExpression,
 } from '../extensions/command/logic/calculatorLogic.js';
 import {
+    DEFAULT_COMMAND_SHORTCUT,
+    PALETTE_EDGE_PADDING,
+    PALETTE_MAX_SCROLL_HEIGHT,
+    PALETTE_MIN_SCROLL_HEIGHT,
+    computeCommandPaletteLayout,
+    evaluateCommandShortcutBindings,
+    launchShellApp,
+} from '../extensions/command/logic/commandPaletteLogic.js';
+import {
     COMMAND_CATEGORIES,
     fuzzyMatchScore,
     getCategoryLabel,
@@ -50,7 +59,11 @@ import {
 } from '../extensions/command/logic/unitConverterLogic.js';
 import {createCommandProviderRegistry} from '../extensions/command/services/commandProviderFactory.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
-import {animatePopupClose} from '../shared/popupModal.js';
+import {
+    animatePopupClose,
+    clampRectToWorkArea,
+} from '../shared/popupModal.js';
+import {findShortcutConflicts} from '../shared/shortcutConflictLogic.js';
 import {buildExtensionThemeOverrideCss} from '../shared/shellThemeCssLogic.js';
 import {resolveEffectiveTheme} from '../shared/themeLogic.js';
 import {EXTENSION_PRESETS} from '../tools/manager/logic/extensionModel.js';
@@ -777,7 +790,7 @@ describe('Nomon Command — Manager Integration, Theme CSS, and Static/Lifecycle
         if (ensureAdwDisplayReady()) {
             const tracker = new ResourceTracker();
             const settings = createMockGSettings({
-                'toggle-command-shortcut': ['<Super>space'],
+                'toggle-command-shortcut': ['<Super><Alt>space'],
                 'max-results': 8,
                 'enable-apps': true,
                 'enable-windows': true,
@@ -814,6 +827,7 @@ describe('Nomon Command — Manager Integration, Theme CSS, and Static/Lifecycle
         assert(!/\bnew\s+Function\b/.test(calcSrc), 'calculatorLogic.js must never use new Function');
 
         const logicFiles = [
+            'extensions/command/logic/commandPaletteLogic.js',
             'extensions/command/logic/commandQueryLogic.js',
             'extensions/command/logic/commandRowReconciler.js',
             'extensions/command/logic/calculatorLogic.js',
@@ -850,7 +864,9 @@ describe('Nomon Command — Manager Integration, Theme CSS, and Static/Lifecycle
         assert(viewSrc.includes('computeCommandRowReconciliationPlan'), 'CommandPaletteView must use computeCommandRowReconciliationPlan');
         assert(viewSrc.includes('set_child_at_index('), 'CommandPaletteView must reorder reused rows with set_child_at_index()');
         assert(viewSrc.includes('this._root.set_width(width)'), 'CommandPaletteView must apply clamped width to root actor');
-        assert(viewSrc.includes('max-height:'), 'CommandPaletteView must clamp scroll view max-height to work area');
+        assert(viewSrc.includes('computeCommandPaletteLayout('), 'CommandPaletteView must compute HiDPI-safe layout via computeCommandPaletteLayout');
+        assert(viewSrc.includes('max-height: ${maxScrollHeightLogical}px;'), 'CommandPaletteView must pass logical CSS pixels to scroll view max-height');
+        assert(viewSrc.includes('padding: edgePadding'), 'CommandPaletteView must pass scaled edgePadding to clampRectToWorkArea');
         assert(viewSrc.includes('this._appIconCache'), 'CommandPaletteView must cache Gio.Icon by appId');
         assert(viewSrc.includes('Clutter.KEY_Page_Up') && viewSrc.includes('Clutter.KEY_Page_Down'), 'CommandPaletteView must support Page_Up and Page_Down');
         assert(viewSrc.includes('ctrlPressed && symbol === Clutter.KEY_Home'), 'CommandPaletteView must restrict Home list jump to Ctrl+Home');
@@ -888,8 +904,34 @@ describe('Nomon Command — Manager Integration, Theme CSS, and Static/Lifecycle
 
         const settingsPageSrc = readRepoFile('tools/manager/ui/settings/commandSettingsPage.js');
         assert(
+            settingsPageSrc.includes("defaultBinding: '<Super><Alt>space'"),
+            'commandSettingsPage.js must use conflict-free <Super><Alt>space as defaultBinding'
+        );
+        assert(
             /new\s+Adw\.SpinRow\(\{[\s\S]*?adjustment:\s*new\s+Gtk\.Adjustment\(\{[\s\S]*?lower:\s*4[\s\S]*?upper:\s*20[\s\S]*?\}\)/m.test(settingsPageSrc),
             'commandSettingsPage.js must configure Gtk.Adjustment with lower: 4 and upper: 20 on Adw.SpinRow'
+        );
+
+        const schemaSrc = readRepoFile('extensions/command/schemas/org.gnome.shell.extensions.nomon-command.gschema.xml');
+        assert(
+            schemaSrc.includes("<default>['&lt;Super&gt;&lt;Alt&gt;space']</default>"),
+            'nomon-command gschema must default toggle-command-shortcut to <Super><Alt>space'
+        );
+
+        const keybindingSrc = readRepoFile('extensions/command/services/commandKeybindingService.js');
+        assert(
+            keybindingSrc.includes('evaluateCommandShortcutBindings('),
+            'CommandKeybindingService must validate and classify shortcut bindings before registering'
+        );
+        assert(
+            !keybindingSrc.includes('set_strv'),
+            'CommandKeybindingService must never write to system or user GSettings schemas'
+        );
+
+        const appWindowSrc = readRepoFile('extensions/command/services/appWindowService.js');
+        assert(
+            appWindowSrc.includes('launchShellApp('),
+            'AppWindowService.launchApp must delegate to launchShellApp'
         );
     });
 });
@@ -1024,5 +1066,216 @@ describe('Nomon Command — Keyed Row Reconciler & Close Lifecycle (commandRowRe
         });
         assertEqual(hidden, true);
         assertEqual(completed, 2);
+    });
+});
+
+describe('Nomon Command — HiDPI Layout, Shortcut Safety, & App Launch (commandPaletteLogic.js)', () => {
+    test('computeCommandPaletteLayout avoids CSS max-height double-scaling and scales edge padding at 1x, 1.5x, and 2x', () => {
+        // 1x standard 1080p display
+        const wa1x = {x: 0, y: 28, width: 1920, height: 1052};
+        const layout1x = computeCommandPaletteLayout(wa1x, {scaleFactor: 1});
+        assertEqual(layout1x.safeScale, 1);
+        assertEqual(layout1x.edgePadding, PALETTE_EDGE_PADDING);
+        assertEqual(layout1x.width, 620);
+        assertEqual(layout1x.maxScrollHeightLogical, PALETTE_MAX_SCROLL_HEIGHT);
+
+        // 2x HiDPI 4K display: logical CSS max-height must stay at 410px (not 820px)
+        const wa2xLarge = {x: 0, y: 56, width: 3840, height: 2104};
+        const layout2xLarge = computeCommandPaletteLayout(wa2xLarge, {scaleFactor: 2});
+        assertEqual(layout2xLarge.safeScale, 2);
+        assertEqual(layout2xLarge.edgePadding, PALETTE_EDGE_PADDING * 2);
+        assertEqual(layout2xLarge.width, 1240);
+        assertEqual(layout2xLarge.maxScrollHeightLogical, PALETTE_MAX_SCROLL_HEIGHT);
+        assert(
+            layout2xLarge.maxScrollHeightLogical <= PALETTE_MAX_SCROLL_HEIGHT,
+            '2x HiDPI logical CSS max-height must not exceed logical maximum'
+        );
+
+        // 2x HiDPI on compact 1080p stage: scroll height must shrink to fit within workArea
+        const wa2xCompact = {x: 0, y: 56, width: 1920, height: 1024};
+        const layout2xCompact = computeCommandPaletteLayout(wa2xCompact, {scaleFactor: 2});
+        assertEqual(layout2xCompact.edgePadding, 32);
+        assert(
+            layout2xCompact.maxScrollHeightLogical < PALETTE_MAX_SCROLL_HEIGHT,
+            'Compact 2x workArea should clamp logical scroll height below 410px'
+        );
+        assert(
+            layout2xCompact.maxScrollHeightLogical * 2 + 170 * 2 <= wa2xCompact.height - layout2xCompact.edgePadding * 2,
+            'Scaled scroll view plus chrome must fit inside padded 2x workArea'
+        );
+        const clamped2x = clampRectToWorkArea({
+            x: layout2xCompact.idealX,
+            y: layout2xCompact.idealY,
+            width: layout2xCompact.width,
+            height: layout2xCompact.height,
+            workArea: wa2xCompact,
+            padding: layout2xCompact.edgePadding,
+        });
+        assert(clamped2x.x >= wa2xCompact.x + layout2xCompact.edgePadding, 'Clamped X must honor 2x edge padding');
+        assert(clamped2x.y >= wa2xCompact.y + layout2xCompact.edgePadding, 'Clamped Y must honor 2x edge padding');
+        assert(
+            clamped2x.y + layout2xCompact.height <= wa2xCompact.y + wa2xCompact.height - layout2xCompact.edgePadding,
+            'Clamped bottom edge must honor 2x edge padding'
+        );
+
+        // 1.5x fractional HiDPI display
+        const wa15x = {x: 0, y: 42, width: 1280, height: 720};
+        const layout15x = computeCommandPaletteLayout(wa15x, {scaleFactor: 1.5});
+        assertEqual(layout15x.safeScale, 1.5);
+        assertEqual(layout15x.edgePadding, Math.round(PALETTE_EDGE_PADDING * 1.5));
+        assert(
+            layout15x.maxScrollHeightLogical >= PALETTE_MIN_SCROLL_HEIGHT &&
+            layout15x.maxScrollHeightLogical <= PALETTE_MAX_SCROLL_HEIGHT,
+            '1.5x logical scroll height must stay within logical bounds'
+        );
+        assert(
+            Math.round(layout15x.maxScrollHeightLogical * 1.5) + Math.round(170 * 1.5) <= wa15x.height - layout15x.edgePadding * 2,
+            'Scaled scroll view plus chrome must fit inside padded 1.5x workArea'
+        );
+
+        // Invalid scale factors fall back safely to 1
+        for (const badScale of [0, -1.5, NaN, Infinity]) {
+            const fallback = computeCommandPaletteLayout(wa1x, {scaleFactor: badScale});
+            assertEqual(fallback.safeScale, 1);
+            assertEqual(fallback.edgePadding, PALETTE_EDGE_PADDING);
+        }
+    });
+
+    test('default shortcut is conflict-free and shortcut evaluation/conflict detection warn on <Super>space', () => {
+        assertEqual(DEFAULT_COMMAND_SHORTCUT, '<Super><Alt>space');
+
+        const systemSwitchInput = ['<Super>space'];
+
+        // Default shortcut has zero conflicts with GNOME switch-input-source
+        const defaultEval = evaluateCommandShortcutBindings([DEFAULT_COMMAND_SHORTCUT], systemSwitchInput);
+        assertEqual(defaultEval.shouldRegister, true);
+        assertDeepEqual(defaultEval.validBindings, ['<Super><Alt>space']);
+        assertDeepEqual(defaultEval.invalidBindings, []);
+        assertDeepEqual(defaultEval.conflictingBindings, []);
+
+        // Legacy <Super>space is flagged as conflicting with switch-input-source
+        const legacyEval = evaluateCommandShortcutBindings(['<Super>space'], systemSwitchInput);
+        assertEqual(legacyEval.shouldRegister, true);
+        assertDeepEqual(legacyEval.conflictingBindings, ['<Super>space']);
+
+        // Disabled or empty shortcut skips registration cleanly without invalid warnings
+        const disabledEval = evaluateCommandShortcutBindings([], systemSwitchInput);
+        assertEqual(disabledEval.shouldRegister, false);
+        assertDeepEqual(disabledEval.invalidBindings, []);
+
+        const disabledLiteralEval = evaluateCommandShortcutBindings(['disabled', '  '], systemSwitchInput);
+        assertEqual(disabledLiteralEval.shouldRegister, false);
+        assertDeepEqual(disabledLiteralEval.invalidBindings, []);
+
+        // Invalid accelerator strings are rejected cleanly
+        const invalidEval = evaluateCommandShortcutBindings(['not-a-shortcut', '<Unknown>space'], systemSwitchInput);
+        assertEqual(invalidEval.shouldRegister, false);
+        assertDeepEqual(invalidEval.invalidBindings, ['not-a-shortcut', '<Unknown>space']);
+
+        // Nomon Manager conflict detector warns on <Super>space and stays clean on <Super><Alt>space
+        const externalBindings = [
+            {source: 'GNOME Window Manager', label: 'switch-input-source', accelerators: ['<Super>space']},
+        ];
+        const conflictsOnDefault = findShortcutConflicts(
+            [{key: 'toggle-command-shortcut', label: 'Toggle Command Palette', accelerators: ['<Super><Alt>space']}],
+            externalBindings
+        );
+        assertEqual((conflictsOnDefault.get('toggle-command-shortcut') ?? []).length, 0);
+
+        const conflictsOnSuperSpace = findShortcutConflicts(
+            [{key: 'toggle-command-shortcut', label: 'Toggle Command Palette', accelerators: ['<Super>space']}],
+            externalBindings
+        );
+        const hits = conflictsOnSuperSpace.get('toggle-command-shortcut') ?? [];
+        assertEqual(hits.length, 1);
+        assertEqual(hits[0].type, 'system');
+        assertEqual(hits[0].source, 'GNOME Window Manager');
+        assertEqual(hits[0].label, 'switch-input-source');
+    });
+
+    test('launchShellApp activates single-window apps when can_open_new_window() is false and opens new window otherwise', () => {
+        // Single-window running app: can_open_new_window() === false -> calls activate()
+        let openCalls = 0;
+        let activateCalls = 0;
+        const singleWindowApp = {
+            can_open_new_window: () => false,
+            open_new_window: () => {
+                openCalls += 1;
+            },
+            activate: () => {
+                activateCalls += 1;
+            },
+        };
+        assertEqual(launchShellApp(singleWindowApp), true);
+        assertEqual(openCalls, 0, 'open_new_window must not be called when can_open_new_window() is false');
+        assertEqual(activateCalls, 1, 'activate() must be called when can_open_new_window() is false');
+
+        // Multi-window app: can_open_new_window() === true -> calls open_new_window(-1)
+        const openArgs = [];
+        activateCalls = 0;
+        const multiWindowApp = {
+            can_open_new_window: () => true,
+            open_new_window: ws => {
+                openArgs.push(ws);
+            },
+            activate: () => {
+                activateCalls += 1;
+            },
+        };
+        assertEqual(launchShellApp(multiWindowApp), true);
+        assertDeepEqual(openArgs, [-1]);
+        assertEqual(activateCalls, 0, 'activate() must not be called when open_new_window(-1) succeeds');
+
+        // Multi-window app where open_new_window(-1) throws -> falls back to activate()
+        activateCalls = 0;
+        const throwingOpenApp = {
+            can_open_new_window: () => true,
+            open_new_window: () => {
+                throw new Error('cannot open window');
+            },
+            activate: () => {
+                activateCalls += 1;
+            },
+        };
+        assertEqual(launchShellApp(throwingOpenApp), true);
+        assertEqual(activateCalls, 1);
+
+        // App without open_new_window -> falls back to activate()
+        activateCalls = 0;
+        const activateOnlyApp = {
+            can_open_new_window: () => true,
+            activate: () => {
+                activateCalls += 1;
+            },
+        };
+        assertEqual(launchShellApp(activateOnlyApp), true);
+        assertEqual(activateCalls, 1);
+
+        // App where can_open_new_window() throws -> falls back to activate()
+        activateCalls = 0;
+        const throwingCheckApp = {
+            can_open_new_window: () => {
+                throw new Error('probe failed');
+            },
+            open_new_window: () => {
+                throw new Error('should not be reached');
+            },
+            activate: () => {
+                activateCalls += 1;
+            },
+        };
+        assertEqual(launchShellApp(throwingCheckApp), true);
+        assertEqual(activateCalls, 1);
+
+        // Null/invalid/broken apps return false safely
+        assertEqual(launchShellApp(null), false);
+        assertEqual(launchShellApp(undefined), false);
+        assertEqual(launchShellApp({can_open_new_window: () => false}), false);
+        assertEqual(launchShellApp({
+            can_open_new_window: () => false,
+            activate: () => {
+                throw new Error('activate failed');
+            },
+        }), false);
     });
 });

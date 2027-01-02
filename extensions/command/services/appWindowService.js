@@ -14,6 +14,8 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {launchShellApp} from '../logic/commandPaletteLogic.js';
+
 export class AppWindowService {
     /**
      * @param {import('../lib/shared/lifecycle.js').ResourceTracker} tracker
@@ -107,7 +109,9 @@ export class AppWindowService {
     }
 
     /**
-     * Launches a Shell.App instance cleanly.
+     * Launches a Shell.App instance cleanly, activating running single-window
+     * apps instead of calling `open_new_window(-1)` when `can_open_new_window()`
+     * returns `false`.
      *
      * @param {object} app
      * @returns {boolean}
@@ -115,17 +119,7 @@ export class AppWindowService {
     launchApp(app) {
         if (this._disposed || !app)
             return false;
-        try {
-            app.open_new_window?.(-1);
-            return true;
-        } catch {
-            try {
-                app.activate?.();
-                return true;
-            } catch {
-                return false;
-            }
-        }
+        return launchShellApp(app);
     }
 
     /**

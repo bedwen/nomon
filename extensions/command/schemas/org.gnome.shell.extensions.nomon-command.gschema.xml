@@ -2,7 +2,7 @@
 <schemalist gettext-domain="nomon-command">
   <schema id="org.gnome.shell.extensions.nomon-command" path="/org/gnome/shell/extensions/nomon-command/">
     <key name="toggle-command-shortcut" type="as">
-      <default>['&lt;Super&gt;space']</default>
+      <default>['&lt;Super&gt;&lt;Alt&gt;space']</default>
       <summary>Toggle command palette shortcut</summary>
       <description>Global keyboard shortcut to open or close the Nomon Command palette.</description>
     </key>
