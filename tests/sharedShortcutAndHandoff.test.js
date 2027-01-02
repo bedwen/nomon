@@ -151,6 +151,14 @@ describe('Shared Shortcut Prefs Collector & Multi-Shortcut Controller', () => {
         assert(schemaIds.includes('org.gnome.shell.extensions.nomon-clip'), 'must include nomon-clip');
         assert(schemaIds.includes('org.gnome.shell.extensions.nomon-file'), 'must include nomon-file');
         assert(schemaIds.includes('org.gnome.shell.extensions.nomon-focus'), 'must include nomon-focus');
+        assert(schemaIds.includes('org.gnome.shell.extensions.nomon-command'), 'must include nomon-command');
+
+        for (const entry of NOMON_EXTENSION_SHORTCUT_SCHEMAS) {
+            assert(
+                typeof entry.uuid === 'string' && entry.uuid.endsWith('@nomon.local'),
+                `Expected valid @nomon.local uuid on ${entry.schemaId}`
+            );
+        }
     });
 
     test('collectExternalShortcutBindings reads sibling Nomon schemas and excludes self', () => {
@@ -189,6 +197,160 @@ describe('Shared Shortcut Prefs Collector & Multi-Shortcut Controller', () => {
         assertEqual(collected[0].source, 'Nomon Touchpad');
         assertEqual(collected[0].label, 'toggle-touchpad-shortcut');
         assertDeepEqual(collected[0].accelerators, ['<Super><Alt>t']);
+    });
+
+    test('collectExternalShortcutBindings loads sibling schemas from installed extension dirs when default source returns null', () => {
+        const installBase = '/virtual/gnome-shell/extensions';
+        const expectedClipDir = GLib.build_filenamev([installBase, 'clip@nomon.local', 'schemas']);
+        const expectedFocusDir = GLib.build_filenamev([installBase, 'focus@nomon.local', 'schemas']);
+        const probedDirs = [];
+
+        const makeFakeSchema = (id, keys) => ({
+            id,
+            keys,
+            has_key: k => Object.prototype.hasOwnProperty.call(keys, k),
+        });
+
+        const collected = collectExternalShortcutBindings({
+            excludeSchemaId: 'org.gnome.shell.extensions.nomon-island',
+            schemaSource: {lookup: () => null},
+            installBase,
+            loadSchemaFromDir(schemaId, schemaDir) {
+                probedDirs.push({schemaId, schemaDir});
+                if (schemaDir === expectedClipDir && schemaId === 'org.gnome.shell.extensions.nomon-clip')
+                    return makeFakeSchema(schemaId, {'toggle-clip-shortcut': ['<Super>v']});
+                if (schemaDir === expectedFocusDir && schemaId === 'org.gnome.shell.extensions.nomon-focus')
+                    return makeFakeSchema(schemaId, {'toggle-focus-shortcut': ['<Super><Alt>f']});
+                throw new Error(`Missing schema directory: ${schemaDir}`);
+            },
+            createSettings: schema => ({
+                get_strv: key => schema.keys?.[key] ?? [],
+            }),
+        });
+
+        assertEqual(collected.length, 2);
+        assertEqual(collected[0].source, 'Nomon Clip');
+        assertEqual(collected[0].label, 'toggle-clip-shortcut');
+        assertDeepEqual(collected[0].accelerators, ['<Super>v']);
+        assertEqual(collected[1].source, 'Nomon Focus');
+        assertEqual(collected[1].label, 'toggle-focus-shortcut');
+        assertDeepEqual(collected[1].accelerators, ['<Super><Alt>f']);
+        assert(
+            probedDirs.some(p => p.schemaDir === expectedClipDir),
+            'must probe installed extension schemas directory for clip@nomon.local'
+        );
+        assert(
+            !probedDirs.some(p => p.schemaId === 'org.gnome.shell.extensions.nomon-island'),
+            'must skip excluded schemaId without probing its directory'
+        );
+    });
+
+    test('collectExternalShortcutBindings falls back to repoExtensionsDir and handles unavailable default source', () => {
+        const installBase = '/virtual/gnome-shell/extensions';
+        const repoExtensionsDir = '/virtual/repo/extensions';
+        const expectedInstallDir = GLib.build_filenamev([installBase, 'island@nomon.local', 'schemas']);
+        const expectedRepoDir = GLib.build_filenamev([repoExtensionsDir, 'touchpad', 'schemas']);
+        const probed = [];
+
+        const makeFakeSchema = (id, keys) => ({
+            id,
+            keys,
+            has_key: k => Object.prototype.hasOwnProperty.call(keys, k),
+        });
+
+        // Passing an object without lookup simulates Gio.SettingsSchemaSource.get_default() returning null.
+        const collected = collectExternalShortcutBindings({
+            excludeSchemaId: 'org.gnome.shell.extensions.nomon-island',
+            excludeKey: 'toggle-island-shortcut',
+            schemaSource: {},
+            installBase,
+            repoExtensionsDir,
+            loadSchemaFromDir(schemaId, schemaDir) {
+                probed.push({schemaId, schemaDir});
+                if (schemaDir === expectedInstallDir) {
+                    return makeFakeSchema(schemaId, {
+                        'toggle-island-shortcut': ['<Super><Alt>i'],
+                        'toggle-shelf-shortcut': ['<Super><Alt>s'],
+                    });
+                }
+                if (schemaDir === expectedRepoDir)
+                    return makeFakeSchema(schemaId, {'toggle-touchpad-shortcut': ['<Super><Alt>t']});
+                return null;
+            },
+            createSettings: schema => ({
+                get_strv: key => schema.keys?.[key] ?? [],
+            }),
+        });
+
+        assertEqual(collected.length, 2);
+        assertEqual(collected[0].source, 'Nomon Island');
+        assertEqual(collected[0].label, 'toggle-shelf-shortcut');
+        assertDeepEqual(collected[0].accelerators, ['<Super><Alt>s']);
+        assertEqual(collected[1].source, 'Nomon Touchpad');
+        assertEqual(collected[1].label, 'toggle-touchpad-shortcut');
+        assertDeepEqual(collected[1].accelerators, ['<Super><Alt>t']);
+
+        // Verify installBase was checked before repoExtensionsDir for touchpad, and repo dir was not checked for island
+        const touchpadProbes = probed
+            .filter(p => p.schemaId === 'org.gnome.shell.extensions.nomon-touchpad')
+            .map(p => p.schemaDir);
+        assertDeepEqual(touchpadProbes, [
+            GLib.build_filenamev([installBase, 'touchpad@nomon.local', 'schemas']),
+            expectedRepoDir,
+        ]);
+        const islandProbes = probed
+            .filter(p => p.schemaId === 'org.gnome.shell.extensions.nomon-island')
+            .map(p => p.schemaDir);
+        assertDeepEqual(islandProbes, [expectedInstallDir]);
+    });
+
+    test('collectExternalShortcutBindings loads real compiled gschemas.compiled from installed extension directory', () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-shortcut-schema-XXXXXX');
+        const extDir = GLib.build_filenamev([tmpDir, 'touchpad@nomon.local']);
+        const schemaDir = GLib.build_filenamev([extDir, 'schemas']);
+        const xmlPath = GLib.build_filenamev([schemaDir, 'org.gnome.shell.extensions.nomon-touchpad.gschema.xml']);
+        const compiledPath = GLib.build_filenamev([schemaDir, 'gschemas.compiled']);
+
+        try {
+            GLib.mkdir_with_parents(schemaDir, 0o700);
+            const schemaXml = readRepoFile(
+                'extensions',
+                'touchpad',
+                'schemas',
+                'org.gnome.shell.extensions.nomon-touchpad.gschema.xml'
+            );
+            GLib.file_set_contents(xmlPath, schemaXml);
+
+            const proc = Gio.Subprocess.new(
+                ['glib-compile-schemas', schemaDir],
+                Gio.SubprocessFlags.STDERR_PIPE
+            );
+            assertEqual(proc.wait_check(null), true, 'glib-compile-schemas must succeed on Touchpad schema');
+
+            const collected = collectExternalShortcutBindings({
+                schemaSource: {},
+                installBase: tmpDir,
+            });
+
+            const touchpadBinding = collected.find(
+                b => b.source === 'Nomon Touchpad' && b.label === 'toggle-touchpad-shortcut'
+            );
+            assert(Boolean(touchpadBinding), 'Expected Nomon Touchpad shortcut binding from compiled schema dir');
+            assert(
+                Array.isArray(touchpadBinding.accelerators) && touchpadBinding.accelerators.length > 0,
+                'Expected non-empty default accelerator from compiled Nomon Touchpad schema'
+            );
+        } finally {
+            for (const path of [compiledPath, xmlPath, schemaDir, extDir, tmpDir]) {
+                try {
+                    const f = Gio.File.new_for_path(path);
+                    if (f.query_exists(null))
+                        f.delete(null);
+                } catch {
+                    // Best-effort temp cleanup
+                }
+            }
+        }
     });
 
     test('createShortcutGroupController cross-checks sibling shortcuts when values change', () => {
