@@ -15,6 +15,11 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {
+    applyActorA11y,
+    formatAccessibleParts,
+    setActorAccessibleName,
+} from '../lib/shared/a11yHelpers.js';
 import {NOMON_MOTION} from '../lib/shared/designTokens.js';
 import {
     POPUP_CHROME_OPTIONS,
@@ -166,6 +171,17 @@ function formatDetailKindLabel(kind) {
     return 'Text';
 }
 
+function formatClipItemAccessibleName(item) {
+    const rawPreview = typeof item?.preview === 'string' && item.preview.trim()
+        ? item.preview
+        : (typeof item?.text === 'string' ? item.text : '');
+    const normalized = rawPreview.replace(/\s+/g, ' ').trim();
+    const summary = normalized.length > 120
+        ? `${normalized.slice(0, 117)}…`
+        : (normalized || formatDetailKindLabel(item?.kind));
+    return formatAccessibleParts([summary, formatMeta(item)]);
+}
+
 export class ClipPaletteView {
     /**
      * @param {import('../lib/shared/lifecycle.js').ResourceTracker} tracker
@@ -255,6 +271,11 @@ export class ClipPaletteView {
             visible: false,
             opacity: 0,
         });
+        applyActorA11y(this._root, {
+            role: Atk.Role.DIALOG,
+            name: 'Nomon Clipboard Palette',
+            canFocus: true,
+        });
         this._root.set_pivot_point(0.5, 0.5);
         this._root.set_scale(0.92, 0.92);
 
@@ -270,6 +291,11 @@ export class ClipPaletteView {
             can_focus: true,
             track_hover: true,
             x_expand: true,
+        });
+        applyActorA11y(this._searchEntry, {
+            role: Atk.Role.ENTRY,
+            name: 'Clipboard search',
+            canFocus: true,
         });
         header.add_child(this._searchEntry);
 
@@ -415,6 +441,10 @@ export class ClipPaletteView {
             style_class: 'nomon-clip-list',
             orientation: Clutter.Orientation.VERTICAL,
             x_expand: true,
+        });
+        applyActorA11y(this._listBox, {
+            role: Atk.Role.LIST,
+            name: 'Clipboard history',
         });
         this._scrollView.set_child(this._listBox);
         this._root.add_child(this._scrollView);
@@ -1739,6 +1769,9 @@ export class ClipPaletteView {
         // Update text and metadata labels
         entry.previewLabel.set_text(item.preview || item.text || '');
         entry.metaLabel.set_text(formatMeta(item));
+        const accessibleName = formatClipItemAccessibleName(item);
+        setActorAccessibleName(entry.actor, accessibleName);
+        setActorAccessibleName(entry.itemMain, accessibleName);
 
         // Update pin button state and resting pin indicator
         if (item.pinned)
@@ -1781,12 +1814,17 @@ export class ClipPaletteView {
         const rowScope = this._ensureRowScope().createScope();
         const cancellable = rowScope.createCancellable();
 
+        const accessibleName = formatClipItemAccessibleName(item);
         const row = new St.BoxLayout({
             style_class: 'nomon-clip-item',
             orientation: Clutter.Orientation.HORIZONTAL,
             reactive: true,
             track_hover: true,
             x_expand: true,
+        });
+        applyActorA11y(row, {
+            role: Atk.Role.LIST_ITEM,
+            name: accessibleName,
         });
 
         // Clickable item main area (sibling of action buttons so pin/delete/send
@@ -1797,6 +1835,10 @@ export class ClipPaletteView {
             reactive: true,
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
+        });
+        applyActorA11y(itemMain, {
+            role: Atk.Role.PUSH_BUTTON,
+            name: accessibleName,
         });
 
         // Compact quick-select index badge (1-9) for the first nine rows
