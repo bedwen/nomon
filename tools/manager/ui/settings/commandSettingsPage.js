@@ -55,7 +55,7 @@ export function buildCommandSettingsPage({extension, settings, tracker, callback
         subtitle: t('Global shortcut to open or dismiss the keyboard command palette.'),
         settings,
         key: 'toggle-command-shortcut',
-        defaultBinding: '<Super>space',
+        defaultBinding: '<Super><Alt>space',
         excludeSchemaId: 'org.gnome.shell.extensions.nomon-command',
         onShortcutChanged: callbacks?.onShortcutChanged ?? null,
     });
