@@ -8,10 +8,16 @@
  * Strictly GPU-composited motion (opacity, scale_x, scale_y, translation).
  */
 
+import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {
+    applyActorA11y,
+    formatAccessibleParts,
+    setActorAccessibleName,
+} from '../lib/shared/a11yHelpers.js';
 import {NOMON_MOTION} from '../lib/shared/designTokens.js';
 import {getEdgeActionSpec, getGridActionSpec} from '../logic/activationLogic.js';
 import {
@@ -133,6 +139,11 @@ export class TouchpadHud {
             can_focus: true,
             visible: false,
             opacity: 0,
+        });
+        applyActorA11y(this.actor, {
+            role: Atk.Role.STATUSBAR,
+            name: this._buildAccessibleName(),
+            canFocus: true,
         });
         this.actor.set_pivot_point(0.5, 0.5);
         this.actor.set_scale(HIDDEN_SCALE, HIDDEN_SCALE);
@@ -290,6 +301,7 @@ export class TouchpadHud {
             return;
         this._contextTag = typeof tag === 'string' ? tag.trim() : '';
         this._syncBadgeText();
+        this._syncAccessibleName();
     }
 
     /**
@@ -328,6 +340,7 @@ export class TouchpadHud {
         this._layer = layer === 2 ? 2 : 1;
         this._syncBadgeText();
         this._syncLayerCues();
+        this._syncAccessibleName();
     }
 
     /**
@@ -639,6 +652,7 @@ export class TouchpadHud {
         this._visualVisible = Boolean(visualVisible);
         this._syncBadgeText();
         this._syncLayerCues();
+        this._syncAccessibleName();
         if (this._applySurfaceDimensions())
             this._relayoutZones();
 
@@ -757,38 +771,37 @@ export class TouchpadHud {
             levelFill: this._levelFill,
         };
 
+        let nextHeader = {
+            iconName: DEFAULT_ICON,
+            titleText: DEFAULT_TITLE,
+            valueText: '',
+            level: null,
+        };
+
         if (feedback && typeof feedback === 'object') {
-            syncHeaderDisplayState(headerActors, this._headerCache, {
+            nextHeader = {
                 iconName: feedback.iconName || DEFAULT_ICON,
                 titleText: feedback.label || DEFAULT_TITLE,
                 valueText: feedback.valueText ?? '',
                 level: Number.isFinite(feedback.level) ? feedback.level : null,
-            });
-            return;
-        }
-
-        if (active) {
+            };
+        } else if (active) {
             const meta = active.kind === 'edge'
                 ? this._edgeMeta.get(active.id)
                 : this._tileMeta.get(active.id);
             const spec = meta?.spec;
             if (spec && meta.actionId !== 'none') {
-                syncHeaderDisplayState(headerActors, this._headerCache, {
+                nextHeader = {
                     iconName: spec.iconName || DEFAULT_ICON,
                     titleText: spec.label || DEFAULT_TITLE,
                     valueText: '',
                     level: null,
-                });
-                return;
+                };
             }
         }
 
-        syncHeaderDisplayState(headerActors, this._headerCache, {
-            iconName: DEFAULT_ICON,
-            titleText: DEFAULT_TITLE,
-            valueText: '',
-            level: null,
-        });
+        syncHeaderDisplayState(headerActors, this._headerCache, nextHeader);
+        this._syncAccessibleName();
     }
 
     /**
@@ -843,6 +856,27 @@ export class TouchpadHud {
         this._fallbackIcon = null;
         this._fallbackLabel = null;
         this._lastFallbackText = '';
+    }
+
+    /** @private */
+    _buildAccessibleName() {
+        const parts = ['Nomon Touchpad HUD'];
+        const title = this._headerCache?.titleText;
+        if (title && title !== DEFAULT_TITLE)
+            parts.push(title);
+        if (this._headerCache?.valueVisible && this._headerCache?.valueText)
+            parts.push(this._headerCache.valueText);
+        parts.push(this._layer === 1 ? 'Physical' : 'Gesture');
+        if (this._contextTag)
+            parts.push(this._contextTag);
+        return formatAccessibleParts(parts);
+    }
+
+    /** @private */
+    _syncAccessibleName() {
+        if (!this.actor)
+            return;
+        setActorAccessibleName(this.actor, this._buildAccessibleName());
     }
 
     /** @private */

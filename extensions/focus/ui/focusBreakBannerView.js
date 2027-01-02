@@ -9,12 +9,18 @@
  * `scale_x`, `scale_y`) and guarantees full cleanup via `ResourceTracker`.
  */
 
+import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {
+    applyActorA11y,
+    formatAccessibleParts,
+    setActorAccessibleName,
+} from '../lib/shared/a11yHelpers.js';
 import {NOMON_MOTION} from '../lib/shared/designTokens.js';
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {formatBreakPrompt} from '../logic/focusBreakAlertLogic.js';
@@ -110,6 +116,10 @@ export class FocusBreakBannerView {
             visible: false,
             opacity: 0,
         });
+        applyActorA11y(this._container, {
+            role: Atk.Role.ALERT,
+            name: 'Nomon Focus Break Banner',
+        });
         this._container.set_pivot_point(0.5, 0.0);
 
         const infoBox = new St.BoxLayout({
@@ -151,8 +161,13 @@ export class FocusBreakBannerView {
             label: 'Start Break',
             accessible_name: 'Start Break',
             reactive: true,
-            can_focus: false,
+            can_focus: true,
             y_align: Clutter.ActorAlign.CENTER,
+        });
+        applyActorA11y(this._startBtn, {
+            role: Atk.Role.PUSH_BUTTON,
+            name: 'Start Break',
+            canFocus: true,
         });
         this._tracker.connect(this._startBtn, 'clicked', () => {
             if (!this._destroyed)
@@ -165,8 +180,13 @@ export class FocusBreakBannerView {
             label: 'Snooze 5 min',
             accessible_name: 'Snooze break for 5 minutes',
             reactive: true,
-            can_focus: false,
+            can_focus: true,
             y_align: Clutter.ActorAlign.CENTER,
+        });
+        applyActorA11y(snoozeBtn, {
+            role: Atk.Role.PUSH_BUTTON,
+            name: 'Snooze break for 5 minutes',
+            canFocus: true,
         });
         this._tracker.connect(snoozeBtn, 'clicked', () => {
             if (!this._destroyed)
@@ -179,8 +199,13 @@ export class FocusBreakBannerView {
             label: 'Dismiss',
             accessible_name: 'Dismiss break banner',
             reactive: true,
-            can_focus: false,
+            can_focus: true,
             y_align: Clutter.ActorAlign.CENTER,
+        });
+        applyActorA11y(dismissBtn, {
+            role: Atk.Role.PUSH_BUTTON,
+            name: 'Dismiss break banner',
+            canFocus: true,
         });
         this._tracker.connect(dismissBtn, 'clicked', () => {
             if (!this._destroyed)
@@ -232,6 +257,10 @@ export class FocusBreakBannerView {
         if (prompt.title !== this._renderedTitle) {
             this._titleLabel.text = prompt.title;
             this._renderedTitle = prompt.title;
+            setActorAccessibleName(
+                this._container,
+                formatAccessibleParts(['Nomon Focus Break Banner', prompt.title])
+            );
             layoutChanged = true;
         }
 
@@ -250,7 +279,7 @@ export class FocusBreakBannerView {
         }
 
         if (prompt.startLabel !== this._renderedStartAccessibleName) {
-            this._startBtn.accessible_name = prompt.startLabel;
+            setActorAccessibleName(this._startBtn, prompt.startLabel);
             this._renderedStartAccessibleName = prompt.startLabel;
         }
 

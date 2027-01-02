@@ -12,6 +12,7 @@
  * - Zero `../services/` imports.
  */
 
+import Atk from 'gi://Atk';
 import Cairo from 'cairo';
 import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
@@ -19,6 +20,11 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {
+    applyActorA11y,
+    formatAccessibleParts,
+    setActorAccessibleName,
+} from '../lib/shared/a11yHelpers.js';
 import {NOMON_MOTION, getNomonColors} from '../lib/shared/designTokens.js';
 import {
     POPUP_CHROME_OPTIONS,
@@ -219,6 +225,11 @@ export class RadialMenuView {
             visible: false,
             opacity: 0,
         });
+        applyActorA11y(this._root, {
+            role: Atk.Role.DIALOG,
+            name: 'Nomon File Actions',
+            canFocus: true,
+        });
         this._root.set_pivot_point(0.5, 0.5);
         this._root.set_scale(0.88, 0.88);
 
@@ -286,6 +297,36 @@ export class RadialMenuView {
 
     _positionCenterPill() {
         // Centering is handled dynamically by Clutter.AlignConstraint on _centerPill.
+    }
+
+    _syncAccessibleName() {
+        if (!this._root)
+            return;
+
+        const parts = ['Nomon File Actions'];
+        if (this._filePaths.length > 0)
+            parts.push(formatCenterTitle(this._filePaths));
+
+        if (this._busy) {
+            parts.push(this._centerSubtitle?.text || 'Processing…');
+        } else if (this._activeSliceIndex >= 0 && this._activeSliceIndex < this._slices.length) {
+            const slice = this._slices[this._activeSliceIndex];
+            if (this._hoveredSubIndex >= 0 &&
+                Array.isArray(slice.subActions) &&
+                this._hoveredSubIndex < slice.subActions.length) {
+                const sub = slice.subActions[this._hoveredSubIndex];
+                const subText = sub.enabled ? sub.label : `${sub.label} (Unavailable)`;
+                parts.push(`${slice.label}: ${subText}`);
+            } else if (slice.label) {
+                const hasSubActions = Array.isArray(slice.subActions) && slice.subActions.length > 0;
+                const sliceText = slice.enabled || hasSubActions
+                    ? slice.label
+                    : `${slice.label} (Unavailable)`;
+                parts.push(sliceText);
+            }
+        }
+
+        setActorAccessibleName(this._root, formatAccessibleParts(parts));
     }
 
     _updateTooltip() {
@@ -375,6 +416,7 @@ export class RadialMenuView {
         this._root.set_position(pos.x, pos.y);
         this._positionCenterPill();
         this._tooltip.hide();
+        this._syncAccessibleName();
         this._canvas.queue_repaint();
 
         this._visible = true;
@@ -403,6 +445,7 @@ export class RadialMenuView {
             this._centerSubtitle.set_text('Esc to cancel');
         }
         this._positionCenterPill();
+        this._syncAccessibleName();
     }
 
     /**
@@ -416,6 +459,7 @@ export class RadialMenuView {
         this._keyboardFocus = keyboard;
         this._updateSubArcForSlice(index);
         this._updateTooltip();
+        this._syncAccessibleName();
         this._canvas.queue_repaint();
     }
 
@@ -481,6 +525,7 @@ export class RadialMenuView {
 
         if (changed) {
             this._updateTooltip();
+            this._syncAccessibleName();
             this._canvas.queue_repaint();
         }
         return Clutter.EVENT_STOP;
@@ -520,6 +565,7 @@ export class RadialMenuView {
                 this._updateSubArcForSlice(this._activeSliceIndex);
                 this._hoveredSubIndex = firstEnabled;
                 this._updateTooltip();
+                this._syncAccessibleName();
                 this._canvas.queue_repaint();
                 return true;
             }
@@ -572,6 +618,7 @@ export class RadialMenuView {
             this._activateCurrentSelection();
             if (this._visible) {
                 this._updateTooltip();
+                this._syncAccessibleName();
                 this._canvas.queue_repaint();
             }
         }
@@ -625,12 +672,14 @@ export class RadialMenuView {
             this._hoveredSubIndex = action.subIndex;
             this._keyboardFocus = true;
             this._updateTooltip();
+            this._syncAccessibleName();
             this._canvas.queue_repaint();
             return Clutter.EVENT_STOP;
         case 'exit-submenu':
             this._hoveredSubIndex = -1;
             this._keyboardFocus = true;
             this._updateTooltip();
+            this._syncAccessibleName();
             this._canvas.queue_repaint();
             return Clutter.EVENT_STOP;
         case 'select-slice':
@@ -640,6 +689,7 @@ export class RadialMenuView {
             this._hoveredSubIndex = action.subIndex;
             this._keyboardFocus = true;
             this._updateTooltip();
+            this._syncAccessibleName();
             this._canvas.queue_repaint();
             return Clutter.EVENT_STOP;
         case 'activate':

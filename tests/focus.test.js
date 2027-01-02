@@ -2094,6 +2094,14 @@ export const mockEnv = {
 };
 mockEnv.reset();
 
+export const Atk = {
+    Role: {
+        ALERT: 2,
+        DIALOG: 14,
+        PUSH_BUTTON: 42,
+    },
+};
+
 export const Clutter = {
     ActorAlign: {CENTER: 1},
     Orientation: {VERTICAL: 1},
@@ -2147,6 +2155,7 @@ export const Main = {
     const rewriteImports = src => src
         .replace(/'\.\.\/lib\/shared\/([^']+)'/g, `'file://${repoRoot}/shared/$1'`)
         .replace(/'\.\.\/logic\/([^']+)'/g, `'file://${repoRoot}/extensions/focus/logic/$1'`)
+        .replace(/import Atk from 'gi:\/\/Atk';/g, "import {Atk} from './mocks.js';")
         .replace(/import Clutter from 'gi:\/\/Clutter';/g, "import {Clutter} from './mocks.js';")
         .replace(/import Pango from 'gi:\/\/Pango';/g, "import {Pango} from './mocks.js';")
         .replace(/import St from 'gi:\/\/St';/g, "import {St} from './mocks.js';")

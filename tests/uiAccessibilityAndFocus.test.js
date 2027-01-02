@@ -18,6 +18,14 @@ import Gtk from 'gi://Gtk?version=4.0';
 import {describe, test, assert, assertEqual, assertDeepEqual} from './harness.js';
 import {readTextFile} from '../shared/async.js';
 import {
+    applyActorA11y,
+    formatAccessibleParts,
+    resolveAtkRole,
+    setActorAccessibleName,
+    setActorAccessibleRole,
+    setActorCanFocus,
+} from '../shared/a11yHelpers.js';
+import {
     setAccessibleDescription,
     setAccessibleLabel,
     setAccessibleLabelledBy,
@@ -679,6 +687,203 @@ describe('Part B - Focus & Manager Live Accessible Labels and Widget Integration
             assertEqual(wrapped.get_objects().length, 1);
         } finally {
             tracker.dispose();
+        }
+    });
+});
+
+function createMockShellActor() {
+    const counts = {name: 0, role: 0, canFocus: 0};
+    let name = null;
+    let role = null;
+    let canFocus = false;
+
+    return {
+        counts,
+        get accessible_name() {
+            return name;
+        },
+        set accessible_name(value) {
+            name = value;
+            counts.name += 1;
+        },
+        get accessible_role() {
+            return role;
+        },
+        set accessible_role(value) {
+            role = value;
+            counts.role += 1;
+        },
+        get can_focus() {
+            return canFocus;
+        },
+        set can_focus(value) {
+            canFocus = value;
+            counts.canFocus += 1;
+        },
+    };
+}
+
+describe('Shared GNOME Shell Accessibility Helpers (shared/a11yHelpers.js)', () => {
+    test('resolveAtkRole and formatAccessibleParts handle direct roles, DI Atk lookup, and whitespace normalization', () => {
+        const mockAtk = {
+            Role: {
+                DIALOG: 14,
+                ALERT: 2,
+                STATUSBAR: 53,
+                LIST_ITEM: 30,
+            },
+        };
+
+        assertEqual(resolveAtkRole(14), 14);
+        assertEqual(resolveAtkRole('DIALOG', mockAtk), 14);
+        assertEqual(resolveAtkRole('  ALERT  ', mockAtk), 2);
+        assertEqual(resolveAtkRole('UNKNOWN', mockAtk), null);
+        assertEqual(resolveAtkRole('DIALOG', null), null);
+        assertEqual(resolveAtkRole(null, mockAtk), null);
+        assertEqual(resolveAtkRole(undefined, mockAtk), null);
+
+        assertEqual(
+            formatAccessibleParts(['  Nomon   File ', null, '', '  photo.png\n', 'Convert: PNG']),
+            'Nomon File, photo.png, Convert: PNG'
+        );
+        assertEqual(formatAccessibleParts(['A', 'B'], ' · '), 'A · B');
+        assertEqual(formatAccessibleParts([]), '');
+    });
+
+    test('change-guarded actor helpers suppress redundant writes and support dependency injection', () => {
+        const actor = createMockShellActor();
+        const mockAtk = {
+            Role: {
+                DIALOG: 14,
+                PANEL: 38,
+                STATUSBAR: 53,
+            },
+        };
+
+        // Null/empty guards
+        assertEqual(setActorAccessibleName(null, 'Test'), false);
+        assertEqual(setActorAccessibleName(actor, ''), false);
+        assertEqual(setActorAccessibleName(actor, '   '), false);
+        assertEqual(setActorAccessibleRole(null, 'DIALOG', {Atk: mockAtk}), false);
+        assertEqual(setActorAccessibleRole(actor, 'MISSING', {Atk: mockAtk}), false);
+        assertEqual(setActorCanFocus(null, true), false);
+        assertEqual(applyActorA11y(null, {name: 'X', role: 1, canFocus: true}), false);
+        assertDeepEqual(actor.counts, {name: 0, role: 0, canFocus: 0});
+
+        // Initial apply writes each property once
+        assertEqual(
+            applyActorA11y(actor, {role: 'DIALOG', name: '  Nomon  Palette ', canFocus: true}, {Atk: mockAtk}),
+            true
+        );
+        assertEqual(actor.accessible_role, 14);
+        assertEqual(actor.accessible_name, 'Nomon Palette');
+        assertEqual(actor.can_focus, true);
+        assertDeepEqual(actor.counts, {name: 1, role: 1, canFocus: 1});
+
+        // Identical values are completely suppressed by WeakMap cache
+        assertEqual(
+            applyActorA11y(actor, {role: 14, name: 'Nomon Palette', canFocus: true}, {Atk: mockAtk}),
+            false
+        );
+        assertEqual(setActorAccessibleName(actor, 'Nomon   Palette'), false);
+        assertEqual(setActorAccessibleRole(actor, 'DIALOG', {Atk: mockAtk}), false);
+        assertEqual(setActorCanFocus(actor, true), false);
+        assertDeepEqual(actor.counts, {name: 1, role: 1, canFocus: 1});
+
+        // Changed values update only the modified fields
+        assertEqual(setActorAccessibleName(actor, 'Nomon Palette, Search'), true);
+        assertEqual(setActorAccessibleRole(actor, 'STATUSBAR', {Atk: mockAtk}), true);
+        assertEqual(setActorCanFocus(actor, false), true);
+        assertEqual(actor.accessible_name, 'Nomon Palette, Search');
+        assertEqual(actor.accessible_role, 53);
+        assertEqual(actor.can_focus, false);
+        assertDeepEqual(actor.counts, {name: 2, role: 2, canFocus: 2});
+    });
+
+    test('shared/a11yHelpers.js is pure ESM with zero GTK 4 or GI imports', async () => {
+        const helperSrc = await readTextFile('shared/a11yHelpers.js');
+        assert(!helperSrc.includes('gi://Gtk'), 'shared/a11yHelpers.js must not import GTK 4');
+        assert(!helperSrc.includes('gi://'), 'shared/a11yHelpers.js must remain free of direct GI imports');
+    });
+});
+
+describe('Part C - GNOME Shell Overlay Accessibility & Keyboard Focus Parity', () => {
+    test('Nomon File radialMenuView and dropCapsuleView define ATK roles, names, and dynamic keyboard slice updates', async () => {
+        const [radialSrc, capsuleSrc] = await Promise.all([
+            readTextFile('extensions/file/ui/radialMenuView.js'),
+            readTextFile('extensions/file/ui/dropCapsuleView.js'),
+        ]);
+
+        assert(radialSrc.includes("import Atk from 'gi://Atk';"), 'radialMenuView.js must import Atk');
+        assert(radialSrc.includes("from '../lib/shared/a11yHelpers.js'"), 'radialMenuView.js must import shared/a11yHelpers.js');
+        assert(radialSrc.includes('Atk.Role.DIALOG'), 'radialMenuView.js must assign DIALOG role to _root');
+        assert(radialSrc.includes('_syncAccessibleName()'), 'radialMenuView.js must dynamically sync _root accessible_name');
+
+        // Verify setActiveSlice and _onKeyPress both invoke _syncAccessibleName
+        const setActiveMatch = radialSrc.match(/setActiveSlice\([\s\S]*?\n    \}/);
+        assert(setActiveMatch && setActiveMatch[0].includes('this._syncAccessibleName()'),
+            'radialMenuView.js setActiveSlice must update accessible_name');
+
+        const keyPressMatch = radialSrc.match(/_onKeyPress\(event\)\s*\{[\s\S]*?\n    \}/);
+        assert(keyPressMatch !== null, 'radialMenuView.js must define _onKeyPress');
+        assert(keyPressMatch[0].includes('this._syncAccessibleName()'),
+            'radialMenuView.js _onKeyPress must update accessible_name on submenu navigation');
+
+        // Drop capsule must define ATK role and accessible name
+        assert(capsuleSrc.includes("import Atk from 'gi://Atk';"), 'dropCapsuleView.js must import Atk');
+        assert(capsuleSrc.includes("from '../lib/shared/a11yHelpers.js'"), 'dropCapsuleView.js must import shared/a11yHelpers.js');
+        assert(capsuleSrc.includes('Atk.Role.PANEL'), 'dropCapsuleView.js must assign PANEL role to _actor');
+        assert(capsuleSrc.includes("name: 'Drop for Nomon File'"), 'dropCapsuleView.js must assign accessible_name to _actor');
+    });
+
+    test('Nomon Clip clipPaletteView defines ATK roles and accessible names for root, searchEntry, listBox, and item rows', async () => {
+        const clipSrc = await readTextFile('extensions/clip/ui/clipPaletteView.js');
+
+        assert(clipSrc.includes("import Atk from 'gi://Atk';"), 'clipPaletteView.js must import Atk');
+        assert(clipSrc.includes("from '../lib/shared/a11yHelpers.js'"), 'clipPaletteView.js must import shared/a11yHelpers.js');
+        assert(clipSrc.includes('applyActorA11y(this._root') && clipSrc.includes('Atk.Role.DIALOG'),
+            'clipPaletteView.js must apply DIALOG role and name to _root');
+        assert(clipSrc.includes('applyActorA11y(this._searchEntry') && clipSrc.includes('Atk.Role.ENTRY'),
+            'clipPaletteView.js must apply ENTRY role and name to _searchEntry');
+        assert(clipSrc.includes('applyActorA11y(this._listBox') && clipSrc.includes('Atk.Role.LIST'),
+            'clipPaletteView.js must apply LIST role and name to _listBox');
+        assert(clipSrc.includes('applyActorA11y(row') && clipSrc.includes('Atk.Role.LIST_ITEM'),
+            'clipPaletteView.js must apply LIST_ITEM role and dynamic name to row');
+        assert(clipSrc.includes('applyActorA11y(itemMain') && clipSrc.includes('Atk.Role.PUSH_BUTTON'),
+            'clipPaletteView.js must apply PUSH_BUTTON role and dynamic name to itemMain');
+        assert(clipSrc.includes('setActorAccessibleName(entry.actor, accessibleName)') &&
+            clipSrc.includes('setActorAccessibleName(entry.itemMain, accessibleName)'),
+            'clipPaletteView.js _updateItemRow must keep row and itemMain accessible names synced');
+    });
+
+    test('Nomon Touchpad touchpadHud defines STATUSBAR role and dynamic accessible name on this.actor', async () => {
+        const hudSrc = await readTextFile('extensions/touchpad/ui/touchpadHud.js');
+
+        assert(hudSrc.includes("import Atk from 'gi://Atk';"), 'touchpadHud.js must import Atk');
+        assert(hudSrc.includes("from '../lib/shared/a11yHelpers.js'"), 'touchpadHud.js must import shared/a11yHelpers.js');
+        assert(hudSrc.includes('applyActorA11y(this.actor') && hudSrc.includes('Atk.Role.STATUSBAR'),
+            'touchpadHud.js must apply STATUSBAR role and accessible name to this.actor');
+        assert(hudSrc.includes('_buildAccessibleName()') && hudSrc.includes('_syncAccessibleName()'),
+            'touchpadHud.js must dynamically update accessible_name for title, layer, and context changes');
+    });
+
+    test('Nomon Focus focusBreakBannerView assigns ALERT role and makes all three break buttons keyboard-focusable', async () => {
+        const bannerSrc = await readTextFile('extensions/focus/ui/focusBreakBannerView.js');
+
+        assert(bannerSrc.includes("import Atk from 'gi://Atk';"), 'focusBreakBannerView.js must import Atk');
+        assert(bannerSrc.includes("from '../lib/shared/a11yHelpers.js'"), 'focusBreakBannerView.js must import shared/a11yHelpers.js');
+        assert(bannerSrc.includes('applyActorA11y(this._container') && bannerSrc.includes('Atk.Role.ALERT'),
+            'focusBreakBannerView.js must apply ALERT role and accessible name to _container');
+
+        const buttonBlocks = [...bannerSrc.matchAll(/new\s+St\.Button\(\{[\s\S]*?\}\)/g)];
+        assertEqual(buttonBlocks.length, 3, 'Expected 3 St.Button instances in focusBreakBannerView.js');
+        for (const match of buttonBlocks) {
+            assert(match[0].includes('can_focus: true'),
+                `Break banner button must set can_focus: true:\n${match[0]}`);
+            assert(!match[0].includes('can_focus: false'),
+                `Break banner button must not set can_focus: false:\n${match[0]}`);
+            assert(match[0].includes('accessible_name:'),
+                `Break banner button must define accessible_name:\n${match[0]}`);
         }
     });
 });

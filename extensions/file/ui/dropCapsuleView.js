@@ -7,6 +7,7 @@
  * Zero `../services/` imports.
  */
 
+import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
 import Mtk from 'gi://Mtk';
 import St from 'gi://St';
@@ -14,6 +15,7 @@ import St from 'gi://St';
 import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {applyActorA11y} from '../lib/shared/a11yHelpers.js';
 import {NOMON_MOTION} from '../lib/shared/designTokens.js';
 import {
     POPUP_CHROME_OPTIONS,
@@ -51,6 +53,10 @@ export class DropCapsuleView {
             reactive: true,
             visible: false,
             opacity: 0,
+        });
+        applyActorA11y(this._actor, {
+            role: Atk.Role.PANEL,
+            name: 'Drop for Nomon File',
         });
         this._actor.set_pivot_point(0.5, 0.5);
         this._actor.set_scale(0.90, 0.90);
